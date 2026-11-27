@@ -2,10 +2,7 @@ import { Command } from 'commander'
 import { getNetwork } from '../lib/context'
 import { writeRuntimeAction as writeAction, readRuntimeAction as readAction } from '../lib/command'
 import { toCliTxResult } from '../lib/sdk/compat'
-
-function parseAbi(value: string | undefined): any[] | undefined {
-  return value === undefined ? undefined : JSON.parse(value)
-}
+import { resolveCallAbi } from '../lib/sdk/factory'
 
 function parseValue(value: string | undefined): bigint | undefined {
   return value === undefined ? undefined : BigInt(value)
@@ -25,12 +22,12 @@ export function registerContractCommands(program: Command) {
       await readAction({
         spinnerLabel: `Reading ${functionName}...`,
         errorLabel: 'Contract read failed',
-        execute: (sdk) =>
+        execute: async (sdk) =>
           sdk.runtime.contract.read({
             address,
             functionName,
             args: JSON.parse(opts.args),
-            abi: parseAbi(opts.abi),
+            abi: await resolveCallAbi(sdk.runtime, address, opts.abi),
           }),
         transform: (result) => ({ result }),
       })
@@ -55,14 +52,14 @@ export function registerContractCommands(program: Command) {
         confirmMsg: 'Send this transaction?',
         spinnerLabel: `Sending ${functionName}...`,
         errorLabel: 'Contract send failed',
-        execute: (kit) =>
+        execute: async (kit) =>
           kit.runtime.contract
             .write({
               address,
               functionName,
               args: JSON.parse(opts.args),
               callValue: parseValue(opts.value),
-              abi: parseAbi(opts.abi),
+              abi: await resolveCallAbi(kit.runtime, address, opts.abi),
             })
             .then(toCliTxResult),
       })

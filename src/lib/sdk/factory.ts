@@ -4,7 +4,6 @@ import { SunSDK } from '@sun-protocol/sun-sdk-protocols'
 import {
   createRuntime,
   createContractRuntime,
-  withContractAbi,
   type ContractRuntime,
   type RuntimeNetwork,
   type AbiItem,
@@ -84,35 +83,16 @@ export async function createGenericRuntime(
   })
 }
 
-/** A fresh runtime confines an explicit ABI to this command, without mutating shared SDK state. */
-export async function withLiquidityAbi(
-  sdk: CliSunSDK,
+/** The CLI's optional --abi keeps on-chain discovery local to this command. */
+export async function resolveCallAbi(
+  runtime: Pick<ContractRuntime, 'tronClient'>,
   address: string,
-  json?: string,
-  readSelectors: readonly string[] = [],
-): Promise<CliSunSDK> {
-  if (json === undefined) return sdk
-  const abi = JSON.parse(json) as readonly AbiItem[]
-  const scopedClient = withContractAbi(sdk.runtime.tronClient, address, abi)
-  const runtime = createRuntime({
-    network: sdk.network,
-    tronClient: {
-      ...scopedClient,
-      // Legacy PM overrides applied to writes and only to the positions read
-      // used by single-side increase. Extra SDK planning views use their own ABI.
-      readContract: (call) =>
-        readSelectors.includes(call.functionSelector)
-          ? scopedClient.readContract(call)
-          : sdk.runtime.tronClient.readContract(call),
-    },
-    getWallet: () => sdk.runtime.getWallet(),
-  })
-  const scoped = await SunSDK.create({
-    network: sdk.network,
-    runtime,
-    endpoints: sdk.context.endpoints,
-  })
-  return scoped as CliSunSDK
+  json: string | undefined,
+): Promise<readonly AbiItem[]> {
+  if (json !== undefined) return JSON.parse(json) as readonly AbiItem[]
+  if (!runtime.tronClient.getContractAbi)
+    throw new Error('Provider does not support contract ABI discovery')
+  return runtime.tronClient.getContractAbi(address)
 }
 
 export async function createSdkRuntime(options: SdkRuntimeOptions = {}): Promise<Runtime> {

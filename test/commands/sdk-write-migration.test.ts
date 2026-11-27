@@ -12,23 +12,33 @@ describe('SDK command migrations', () => {
     return program
   }
 
-  it.each(['read', 'send'])('keeps contract %s ABI optional for SDK discovery', async (verb) => {
-    const capture = jest.fn().mockResolvedValue(undefined)
-    jest.doMock('../../src/lib/command', () => ({
-      readRuntimeAction: capture,
-      writeRuntimeAction: capture,
-    }))
-    jest.doMock('../../src/lib/context', () => ({ getNetwork: () => 'shasta' }))
-    const { registerContractCommands } = require('../../src/commands/contract')
-    const program = makeProgram()
-    registerContractCommands(program)
-    await program.parseAsync(['node', 'sun', 'contract', verb, 'TContract', 'totalSupply'])
-    const call = jest.fn().mockResolvedValue('42')
-    await capture.mock.calls[0][0].execute({ runtime: { contract: { read: call, write: call } } })
-    expect(call).toHaveBeenCalledWith(
-      expect.objectContaining({ functionName: 'totalSupply', abi: undefined, args: [] }),
-    )
-  })
+  it.each(['read', 'send'])(
+    'discovers a missing CLI contract %s ABI before calling the SDK',
+    async (verb) => {
+      const capture = jest.fn().mockResolvedValue(undefined)
+      jest.doMock('../../src/lib/command', () => ({
+        readRuntimeAction: capture,
+        writeRuntimeAction: capture,
+      }))
+      jest.doMock('../../src/lib/context', () => ({ getNetwork: () => 'shasta' }))
+      const { registerContractCommands } = require('../../src/commands/contract')
+      const program = makeProgram()
+      registerContractCommands(program)
+      await program.parseAsync(['node', 'sun', 'contract', verb, 'TContract', 'totalSupply'])
+      const call = jest.fn().mockResolvedValue('42')
+      const abi = [
+        { type: 'function', name: 'totalSupply', inputs: [], outputs: [{ type: 'uint256' }] },
+      ]
+      const getContractAbi = jest.fn().mockResolvedValue(abi)
+      await capture.mock.calls[0][0].execute({
+        runtime: { contract: { read: call, write: call }, tronClient: { getContractAbi } },
+      })
+      expect(getContractAbi).toHaveBeenCalledWith('TContract')
+      expect(call).toHaveBeenCalledWith(
+        expect.objectContaining({ functionName: 'totalSupply', abi, args: [] }),
+      )
+    },
+  )
 
   it('wallet balances calls SDK readBalances with string tokens', async () => {
     const readAction = jest.fn().mockResolvedValue(undefined)

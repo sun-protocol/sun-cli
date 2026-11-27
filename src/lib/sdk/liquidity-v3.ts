@@ -20,27 +20,19 @@ export async function resolveLegacyV3Pool(
     fee?: number
     tokenId?: string
     positionManager?: string
-    positionAbi?: string
     factory?: string
   },
 ) {
   let { token0, token1, fee } = input
   if (token0 === undefined || token1 === undefined || fee === undefined) {
     if (!input.tokenId || !input.positionManager) throw new Error('V3 position context is required')
-    const position = (await (input.positionAbi === undefined
-      ? sdk.runtime.readContract(
-          buildV3PositionRead({
-            network: sdk.network,
-            tokenId: input.tokenId,
-            positionManager: assertTronAddress(input.positionManager),
-          }),
-        )
-      : sdk.runtime.contract.read({
-          address: input.positionManager,
-          abi: JSON.parse(input.positionAbi),
-          functionName: 'positions',
-          args: [input.tokenId],
-        }))) as Record<string, unknown> | readonly unknown[]
+    const position = (await sdk.runtime.readContract(
+      buildV3PositionRead({
+        network: sdk.network,
+        tokenId: input.tokenId,
+        positionManager: assertTronAddress(input.positionManager),
+      }),
+    )) as Record<string, unknown> | readonly unknown[]
     const values = position as Record<string, unknown>
     token0 = address(values.token0 ?? values[2])
     token1 = address(values.token1 ?? values[3])

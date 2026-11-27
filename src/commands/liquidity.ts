@@ -16,7 +16,7 @@ import {
   WTRX_MAINNET,
   WTRX_NILE,
 } from '../lib/sdk/constants'
-import { createReadonlyTronWeb, withLiquidityAbi } from '../lib/sdk/factory'
+import { createReadonlyTronWeb } from '../lib/sdk/factory'
 import { toCliTxResult } from '../lib/sdk/compat'
 import { resolveLegacyV3Pool } from '../lib/sdk/liquidity-v3'
 import { resolveV4MintTicks, v4TickSpacingForFee } from '../lib/sdk/liquidity-v4'
@@ -333,7 +333,6 @@ export function registerLiquidityCommands(program: Command) {
     .option('--min-b <raw>', 'Minimum amount of token B')
     .option('--to <address>', 'Recipient for LP tokens (default: active wallet)')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
-    .option('--abi <json>', 'Optional router ABI as JSON array')
     .action(async (opts) => {
       const network = getNetwork()
       const router = getV2Router(network, opts.router)
@@ -400,7 +399,7 @@ export function registerLiquidityCommands(program: Command) {
         spinnerLabel: 'Adding V2 liquidity...',
         errorLabel: 'V2 add liquidity failed',
         execute: async (client) =>
-          (await withLiquidityAbi(client, router, opts.abi)).liquidity.v2.add
+          client.liquidity.v2.add
             .execute({
               contracts: withContracts({ sunswapV2Router: router }),
               tokenA,
@@ -429,7 +428,6 @@ export function registerLiquidityCommands(program: Command) {
     .option('--min-b <raw>', 'Minimum amount of token B to receive')
     .option('--to <address>', 'Recipient of underlying tokens')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
-    .option('--abi <json>', 'Optional router ABI as JSON array')
     .action(async (opts) => {
       const network = getNetwork()
       const router = getV2Router(network, opts.router)
@@ -460,7 +458,7 @@ export function registerLiquidityCommands(program: Command) {
         spinnerLabel: 'Removing V2 liquidity...',
         errorLabel: 'V2 remove liquidity failed',
         execute: async (sdk) =>
-          (await withLiquidityAbi(sdk, router, opts.abi)).liquidity.v2.remove
+          sdk.liquidity.v2.remove
             .execute({
               contracts: withContracts({ sunswapV2Router: router }),
               tokenA,
@@ -495,7 +493,6 @@ export function registerLiquidityCommands(program: Command) {
     .option('--min1 <raw>', 'Minimum amount of token1')
     .option('--recipient <address>', 'NFT recipient')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
-    .option('--abi <json>', 'Optional PM ABI as JSON array')
     .action(async (opts) => {
       const network = getNetwork()
       const pm = getV3PositionManager(network, opts.pm)
@@ -546,7 +543,7 @@ export function registerLiquidityCommands(program: Command) {
         spinnerLabel: 'Minting V3 position...',
         errorLabel: 'V3 mint failed',
         execute: async (sdk) =>
-          (await withLiquidityAbi(sdk, pm, opts.abi)).liquidity.v3.add
+          sdk.liquidity.v3.add
             .execute({
               contracts: withContracts({ sunswapV3PositionManager: pm }),
               tokenA: token0,
@@ -600,7 +597,6 @@ export function registerLiquidityCommands(program: Command) {
     .option('--min0 <raw>', 'Minimum amount of token0')
     .option('--min1 <raw>', 'Minimum amount of token1')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
-    .option('--abi <json>', 'Optional PM ABI as JSON array')
     .action(async (opts) => {
       const network = getNetwork()
       const pm = getV3PositionManager(network, opts.pm)
@@ -625,16 +621,7 @@ export function registerLiquidityCommands(program: Command) {
         spinnerLabel: 'Increasing V3 liquidity...',
         errorLabel: 'V3 increase liquidity failed',
         execute: async (sdk) =>
-          (
-            await withLiquidityAbi(
-              sdk,
-              pm,
-              opts.abi,
-              BigInt(opts.amount0 ?? '0') === 0n || BigInt(opts.amount1 ?? '0') === 0n
-                ? ['positions(uint256)']
-                : [],
-            )
-          ).liquidity.v3.increase
+          sdk.liquidity.v3.increase
             .execute({
               contracts: withContracts({ sunswapV3PositionManager: pm }),
               tokenId: opts.tokenId,
@@ -647,7 +634,6 @@ export function registerLiquidityCommands(program: Command) {
                   ? await resolveLegacyV3Pool(sdk, {
                       tokenId: opts.tokenId,
                       positionManager: pm,
-                      positionAbi: opts.abi,
                       factory: opts.pm ? undefined : CLI_V3_FACTORY[assertSdkNetwork(network)],
                     })
                   : undefined,
@@ -679,7 +665,6 @@ export function registerLiquidityCommands(program: Command) {
     .option('--min0 <raw>', 'Minimum amount of token0 to receive')
     .option('--min1 <raw>', 'Minimum amount of token1 to receive')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
-    .option('--abi <json>', 'Optional PM ABI as JSON array')
     .action(async (opts) => {
       const network = getNetwork()
       const pm = getV3PositionManager(network, opts.pm)
@@ -696,7 +681,7 @@ export function registerLiquidityCommands(program: Command) {
         spinnerLabel: 'Decreasing V3 liquidity...',
         errorLabel: 'V3 decrease liquidity failed',
         execute: async (sdk) =>
-          (await withLiquidityAbi(sdk, pm, opts.abi)).positions.v3.remove
+          sdk.positions.v3.remove
             .execute({
               contracts: withContracts({ sunswapV3PositionManager: pm }),
               tokenId: opts.tokenId,
@@ -705,7 +690,6 @@ export function registerLiquidityCommands(program: Command) {
                 ? await resolveLegacyV3Pool(sdk, {
                     tokenId: opts.tokenId,
                     positionManager: pm,
-                    positionAbi: opts.abi,
                   })
                 : undefined,
               amount0Min: opts.min0,
@@ -724,7 +708,6 @@ export function registerLiquidityCommands(program: Command) {
     .option('--pm <address>', 'V3 NonfungiblePositionManager address (auto-detected by network)')
     .requiredOption('--token-id <id>', 'Position NFT token ID')
     .option('--recipient <address>', 'Fee recipient (default: active wallet)')
-    .option('--abi <json>', 'Optional PM ABI as JSON array')
     .action(async (opts) => {
       const network = getNetwork()
       const pm = getV3PositionManager(network, opts.pm)
@@ -741,7 +724,7 @@ export function registerLiquidityCommands(program: Command) {
         spinnerLabel: 'Collecting V3 fees...',
         errorLabel: 'V3 collect failed',
         execute: async (sdk) =>
-          (await withLiquidityAbi(sdk, pm, opts.abi)).positions.v3.collect
+          sdk.positions.v3.collect
             .execute({
               contracts: withContracts({ sunswapV3PositionManager: pm }),
               tokenId: opts.tokenId,

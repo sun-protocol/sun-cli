@@ -1,43 +1,42 @@
 import { resolveLegacyV3Pool } from '../../../src/lib/sdk/liquidity-v3'
 
 describe('legacy CLI V3 deployment', () => {
-  it('uses the supplied PM ABI for the legacy single-side positions read', async () => {
-    const abi = [{ type: 'function', name: 'positions', inputs: [{ type: 'uint256' }] }]
+  it('uses the standard positions ABI for a CLI-supplied position manager', async () => {
     const pm = 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
     const factory = 'TLJWAScHZ4Qmk1axyKMzrnoYuu2pSLer1F'
     const token0 = 'TYsbWxNnyTgsZaTFaue9hqpxkU3Fkco94a'
     const token1 = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
     const read = jest
       .fn()
-      .mockResolvedValueOnce({ token0, token1, fee: '500' })
       .mockResolvedValueOnce(factory)
       .mockResolvedValueOnce('TE6MBGu85TcLvDpxMM9PjVobWi1kxDkjcW')
+    const readContract = jest.fn().mockResolvedValue({ token0, token1, fee: '500' })
     const multicall = jest.fn().mockResolvedValue([
       { success: true, value: ['123', 25700] },
       { success: true, value: '456' },
       { success: true, value: '10' },
     ])
     await resolveLegacyV3Pool(
-      { network: 'nile', runtime: { contract: { read }, multicall } } as never,
+      { network: 'nile', runtime: { contract: { read }, readContract, multicall } } as never,
       {
         tokenId: '706',
         positionManager: pm,
-        positionAbi: JSON.stringify(abi),
       },
     )
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: pm,
+        functionSelector: 'positions(uint256)',
+        abiFunction: expect.objectContaining({ name: 'positions' }),
+      }),
+    )
     expect(read).toHaveBeenNthCalledWith(1, {
-      address: pm,
-      abi,
-      functionName: 'positions',
-      args: ['706'],
-    })
-    expect(read).toHaveBeenNthCalledWith(2, {
       address: pm,
       functionSelector: 'factory()',
       outputs: [{ type: 'address' }],
     })
     expect(read).toHaveBeenNthCalledWith(
-      3,
+      2,
       expect.objectContaining({
         address: factory,
         functionSelector: 'getPool(address,address,uint24)',

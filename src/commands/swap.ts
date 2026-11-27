@@ -4,6 +4,7 @@ import { writeAction, writeRuntimeAction, readRuntimeAction as readAction } from
 import { isJsonMode, output, outputError, withSpinner } from '../lib/output'
 import { resolveTokenAddress, getSymbolOrAddress } from '../lib/tokens'
 import { toCliTxResult } from '../lib/sdk/compat'
+import { resolveCallAbi } from '../lib/sdk/factory'
 import { parseDecimalSlippage } from '../lib/slippage'
 
 const ROUTER_API: Record<string, string> = {
@@ -21,10 +22,6 @@ interface RouteData {
 
 function selectSwapRoute(quote: any): any {
   return quote.bestRoute ?? quote.route ?? quote.routes?.[0]
-}
-
-function parseAbi(value: string | undefined): any[] | undefined {
-  return value === undefined ? undefined : JSON.parse(value)
 }
 
 async function fetchSwapQuote(
@@ -216,12 +213,12 @@ export function registerSwapCommands(program: Command) {
       await readAction({
         spinnerLabel: 'Quoting swap...',
         errorLabel: 'Quote failed',
-        execute: (sdk) =>
+        execute: async (sdk) =>
           sdk.runtime.contract.read({
             address: opts.router,
             functionName: opts.fn,
             args: JSON.parse(opts.args),
-            abi: parseAbi(opts.abi),
+            abi: await resolveCallAbi(sdk.runtime, opts.router, opts.abi),
           }),
         transform: (result) => ({ result }),
       })
@@ -247,14 +244,14 @@ export function registerSwapCommands(program: Command) {
         confirmMsg: 'Execute this swap?',
         spinnerLabel: 'Executing swap...',
         errorLabel: 'SwapExactInput failed',
-        execute: (kit) =>
+        execute: async (kit) =>
           kit.runtime.contract
             .write({
               address: opts.router,
               functionName: opts.fn,
               args: JSON.parse(opts.args),
               callValue: opts.value === undefined ? undefined : BigInt(opts.value),
-              abi: parseAbi(opts.abi),
+              abi: await resolveCallAbi(kit.runtime, opts.router, opts.abi),
             })
             .then(toCliTxResult),
       })
