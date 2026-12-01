@@ -1,3 +1,5 @@
+import { TronWeb } from 'tronweb'
+
 export function toCliTxResult<T>(result: T): unknown {
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     return result
@@ -59,4 +61,7 @@ export function toCliTxResult<T>(result: T): unknown {
   const { txID, ...rest } = record
   void txID
   return { txid: record.txID, ...rest } as T & { txid: string }
+}
+export function toBase58Address(address: string): string {
+  return /^41[0-9a-f]{40}$/i.test(address) ? TronWeb.address.fromHex(address) : address
 }

@@ -61,7 +61,11 @@ function assertSdkNetwork(network: string): Network {
 }
 
 function assertRuntimeNetwork(network: string): RuntimeNetwork {
-  if (network === 'mainnet' || network === 'nile' || network === 'shasta') return network
+  const normalized = network.toLowerCase()
+  if (normalized === 'tron') return 'mainnet'
+  if (normalized === 'testnet') return 'nile'
+  if (normalized === 'mainnet' || normalized === 'nile' || normalized === 'shasta')
+    return normalized
   throw new Error(`Unsupported SDK network: ${network}`)
 }
 

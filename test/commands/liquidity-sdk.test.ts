@@ -17,6 +17,24 @@ function v4PositionSnapshot() {
   }
 }
 
+function v4Plan() {
+  return {
+    transactions: [
+      {
+        type: 'contract-call',
+        tokenRequirements: [
+          { token: nileSun, amount: '100' },
+          { token: nileUsdt, amount: '200' },
+        ],
+      },
+    ],
+    metadata: {
+      protocol: 'sunswap-v4',
+      computedAmounts: { amount0Desired: '100', amount1Desired: '200' },
+    },
+  }
+}
+
 describe('liquidity SDK integration', () => {
   beforeEach(() => {
     jest.resetModules()
@@ -42,6 +60,14 @@ describe('liquidity SDK integration', () => {
     jest.doMock('../../src/lib/context', () => ({ getNetwork: () => 'nile' }))
     jest.doMock('../../src/lib/sdk/liquidity-v3', () => ({
       resolveLegacyV3Pool: async () => legacyV3Pool,
+    }))
+    jest.doMock('@sun-protocol/sun-sdk-protocols', () => ({
+      ...jest.requireActual('@sun-protocol/sun-sdk-protocols'),
+      createContextExecutor: jest.fn(),
+      executeTransactionPlan: jest.fn(async (plan) => ({
+        plan,
+        finalResult: { type: 'transaction', txid: 'v4-tx' },
+      })),
     }))
 
     const { registerLiquidityCommands } = require('../../src/commands/liquidity')
@@ -220,6 +246,7 @@ describe('liquidity SDK integration', () => {
         amountADesired: '100',
         amountBDesired: '200',
         approvalAmount: 'exact',
+        slippage: '5%',
       }),
     )
   })
@@ -246,6 +273,7 @@ describe('liquidity SDK integration', () => {
         liquidity: '100',
         amountAMin: '11',
         amountBMin: '22',
+        slippage: '5%',
       }),
     )
   })
@@ -283,7 +311,7 @@ describe('liquidity SDK integration', () => {
     )
   })
 
-  it('keeps the default V3 dual-sided increase on the existing SDK pool path', async () => {
+  it('resolves the original Nile pool for default V3 dual-sided increases', async () => {
     const action = await captureWriteAction([
       'v3:increase',
       '--token-id',
@@ -296,7 +324,7 @@ describe('liquidity SDK integration', () => {
     const execute = jest.fn().mockResolvedValue({ txids: ['v3-increase-tx'] })
 
     await action.execute({ liquidity: { v3: { increase: { execute } } } })
-    expect(execute.mock.calls[0][0].pool).toBeUndefined()
+    expect(execute.mock.calls[0][0].pool).toEqual(legacyV3Pool)
   })
 
   it('preserves automatic V3 mint ticks through the SDK tick range width', async () => {
@@ -363,7 +391,7 @@ describe('liquidity SDK integration', () => {
     )
   })
 
-  it('keeps the default V3 decrease on the existing SDK pool path', async () => {
+  it('resolves the original Nile pool for default V3 decreases', async () => {
     const action = await captureWriteAction([
       'v3:decrease',
       '--token-id',
@@ -374,7 +402,11 @@ describe('liquidity SDK integration', () => {
     const execute = jest.fn().mockResolvedValue({ txids: ['v3-decrease-tx'] })
 
     await action.execute({ positions: { v3: { remove: { execute } } } })
-    expect(execute.mock.calls[0][0].pool).toBeUndefined()
+    expect(execute.mock.calls[0][0]).toMatchObject({
+      pool: legacyV3Pool,
+      amount0Min: '0',
+      amount1Min: '0',
+    })
   })
 
   it('maps V4 mint defaults and recipient to the public SDK input', async () => {
@@ -389,20 +421,24 @@ describe('liquidity SDK integration', () => {
       '--recipient',
       'TOwner',
     ])
-    const execute = jest.fn().mockResolvedValue({
-      finalResult: { type: 'transaction', txid: 'mint-tx', raw: { result: true } },
-    })
+    const plan = jest.fn().mockResolvedValue(v4Plan())
     const read = jest
       .fn()
       .mockResolvedValue({ sqrtPriceX96: '79228162514264337593543950336', tick: 12347 })
 
-    await expect(
-      action.execute({ network: 'nile', liquidity: { v4: { read, add: { execute } } } }),
-    ).resolves.toMatchObject({ txid: 'mint-tx' })
+    const sdk = {
+      network: 'nile',
+      runtime: { readContract: read },
+      liquidity: { v4: { add: { plan } } },
+    }
+    await action.prepare(sdk)
+    await expect(action.execute(sdk)).resolves.toMatchObject({ txResult: { txid: 'v4-tx' } })
     expect(action.summary.Fee).toBe('500 (default)')
-    expect(action.summary['Tick Range']).toBe('(auto)')
+    expect(action.summary['Tick Range']).toBe('[11350, 13350]')
+    expect(action.summary['Max Amount0 (raw)']).toBe('100')
+    expect(action.summary['Max Amount1 (raw)']).toBe('200')
     expect(action.summary.Recipient).toBe('TOwner')
-    expect(execute).toHaveBeenCalledWith(
+    expect(plan).toHaveBeenCalledWith(
       expect.objectContaining({
         fee: 500,
         tickSpacing: 10,
@@ -410,11 +446,12 @@ describe('liquidity SDK integration', () => {
         tickUpper: 13350,
         amount0: '100',
         amountInputMode: 'legacy-cli',
+        slippage: '0%',
         recipient: 'TOwner',
         sweepRecipient: 'TOwner',
       }),
     )
-    expect(execute.mock.calls[0][0]).not.toHaveProperty('owner')
+    expect(plan.mock.calls[0][0]).not.toHaveProperty('owner')
   })
 
   it('shows the active wallet as the default V4 NFT recipient', async () => {
@@ -431,7 +468,7 @@ describe('liquidity SDK integration', () => {
     expect(action.summary.Recipient).toBe('(active wallet)')
   })
 
-  it('preserves explicit V4 fees and tick zero without an automatic pool read', async () => {
+  it('preserves explicit V4 fees and tick zero while checking initialization', async () => {
     const action = await captureWriteAction([
       'v4:mint',
       '--token0',
@@ -449,20 +486,25 @@ describe('liquidity SDK integration', () => {
       '--tick-upper',
       '120',
     ])
-    const execute = jest.fn().mockResolvedValue({ txids: ['mint-explicit-tx'] })
-    const read = jest.fn()
+    const plan = jest.fn().mockResolvedValue(v4Plan())
+    const read = jest.fn().mockResolvedValue({ sqrtPriceX96: '1', tick: 0 })
 
-    await action.execute({ network: 'nile', liquidity: { v4: { read, add: { execute } } } })
+    await action.prepare({
+      network: 'nile',
+      runtime: { readContract: read },
+      liquidity: { v4: { add: { plan } } },
+    })
 
-    expect(read).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(1)
     expect(action.summary.Fee).toBe('3000')
     expect(action.summary['Tick Range']).toBe('[0, 120]')
-    expect(execute).toHaveBeenCalledWith(
+    expect(plan).toHaveBeenCalledWith(
       expect.objectContaining({
         fee: 3000,
         tickSpacing: 60,
         tickLower: 0,
         tickUpper: 120,
+        createPool: false,
       }),
     )
   })
@@ -477,16 +519,17 @@ describe('liquidity SDK integration', () => {
       '--amount0',
       '100',
     ])
-    const execute = jest.fn()
+    const plan = jest.fn()
     const read = jest.fn().mockRejectedValue(new Error('Pool unavailable'))
 
     await expect(
-      action.execute({
+      action.prepare({
         network: 'nile',
-        liquidity: { v4: { read, add: { execute } } },
+        runtime: { readContract: read },
+        liquidity: { v4: { add: { plan } } },
       }),
-    ).rejects.toMatchObject({ code: 'POOL_NOT_FOUND' })
-    expect(execute).not.toHaveBeenCalled()
+    ).rejects.toMatchObject({ code: 'POOL_NOT_FOUND', cause: new Error('Pool unavailable') })
+    expect(plan).not.toHaveBeenCalled()
   })
 
   it('preserves the V4 info output shape while using corrected SDK values', async () => {
@@ -539,11 +582,11 @@ describe('liquidity SDK integration', () => {
       '--slippage',
       '0.01',
     ])
-    const execute = jest.fn().mockResolvedValue({ txids: ['increase-tx'] })
+    const plan = jest.fn().mockResolvedValue(v4Plan())
     const read = jest.fn().mockResolvedValue(v4PositionSnapshot())
     const sdk = {
       positions: { v4: { read } },
-      liquidity: { v4: { increase: { execute } } },
+      liquidity: { v4: { increase: { plan } } },
     }
 
     await action.prepare(sdk)
@@ -554,7 +597,7 @@ describe('liquidity SDK integration', () => {
       Token1: `USDT (${nileUsdt})`,
       Fee: 500,
     })
-    expect(execute).toHaveBeenCalledWith({
+    expect(plan).toHaveBeenCalledWith({
       tokenId: '7',
       amount0: undefined,
       amount1: '200',
@@ -629,15 +672,17 @@ describe('liquidity SDK integration', () => {
       '--amount1',
       '100',
     ])
-    const increase = jest.fn().mockResolvedValue({ txids: ['increase-reversed-tx'] })
+    const increase = jest.fn().mockResolvedValue(v4Plan())
     const increaseSdk = {
       positions: { v4: { read: jest.fn().mockResolvedValue(v4PositionSnapshot()) } },
-      liquidity: { v4: { increase: { execute: increase } } },
+      liquidity: { v4: { increase: { plan: increase } } },
     }
     await increaseAction.prepare(increaseSdk)
-    await increaseAction.execute(increaseSdk)
+    await expect(increaseAction.execute(increaseSdk)).resolves.toMatchObject({
+      computedAmounts: { amount0Desired: '200', amount1Desired: '100' },
+    })
     expect(increase).toHaveBeenCalledWith(
-      expect.objectContaining({ amount0: '100', amount1: '200' }),
+      expect.objectContaining({ amount0: '100', amount1: '200', slippage: '0%' }),
     )
 
     const decreaseAction = await captureWriteAction([
@@ -707,11 +752,16 @@ describe('liquidity SDK integration', () => {
       '--tick-upper',
       '100',
     ])
-    const execute = jest.fn().mockResolvedValue({ txids: ['mint-native-tx'] })
+    const plan = jest.fn().mockResolvedValue(v4Plan())
+    const readContract = jest.fn().mockResolvedValue({ sqrtPriceX96: '1', tick: 0 })
 
-    await action.execute({ network: 'nile', liquidity: { v4: { add: { execute } } } })
+    await action.prepare({
+      network: 'nile',
+      runtime: { readContract },
+      liquidity: { v4: { add: { plan } } },
+    })
 
-    expect(execute).toHaveBeenCalledWith(
+    expect(plan).toHaveBeenCalledWith(
       expect.objectContaining({
         token0: 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb',
         token1: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf',

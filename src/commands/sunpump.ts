@@ -59,7 +59,7 @@ async function pumpAction<T>(opts: PumpActionOpts<T>): Promise<void> {
 
     let data: unknown = raw
     let pagination
-    if (opts.parseEnvelope !== false) {
+    if (opts.parseEnvelope !== false || raw === undefined || raw === null) {
       const parsed = parseApiResponse(raw)
       data = parsed.data
       pagination = parsed.pagination
@@ -76,7 +76,11 @@ async function pumpAction<T>(opts: PumpActionOpts<T>): Promise<void> {
     output(final, opts.tableConfig)
     if (pagination) printPaginationFooter(pagination)
   } catch (err: any) {
-    outputError(opts.errorLabel, err)
+    outputError(
+      opts.errorLabel,
+      err,
+      err?.code === 'SDK_API_ERROR' ? 'SUNPUMP_HTTP_ERROR' : undefined,
+    )
   }
 }
 

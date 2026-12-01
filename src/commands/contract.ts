@@ -1,7 +1,7 @@
 import { Command } from 'commander'
 import { getNetwork } from '../lib/context'
 import { writeRuntimeAction as writeAction, readRuntimeAction as readAction } from '../lib/command'
-import { toCliTxResult } from '../lib/sdk/compat'
+import { toBase58Address, toCliTxResult } from '../lib/sdk/compat'
 import { resolveCallAbi } from '../lib/sdk/factory'
 
 function parseValue(value: string | undefined): bigint | undefined {
@@ -19,15 +19,17 @@ export function registerContractCommands(program: Command) {
     .option('--args <json>', 'Arguments as JSON array', '[]')
     .option('--abi <json>', 'Optional contract ABI as JSON array')
     .action(async (address: string, functionName: string, opts) => {
+      const target = toBase58Address(address)
       await readAction({
         spinnerLabel: `Reading ${functionName}...`,
         errorLabel: 'Contract read failed',
+        errorCode: 'CONTRACT_READ_FAILED',
         execute: async (sdk) =>
           sdk.runtime.contract.read({
-            address,
+            address: target,
             functionName,
             args: JSON.parse(opts.args),
-            abi: await resolveCallAbi(sdk.runtime, address, opts.abi),
+            abi: await resolveCallAbi(sdk.runtime, target, opts.abi),
           }),
         transform: (result) => ({ result }),
       })
@@ -40,6 +42,7 @@ export function registerContractCommands(program: Command) {
     .option('--value <sun>', 'TRX call value in Sun')
     .option('--abi <json>', 'Optional contract ABI as JSON array')
     .action(async (address: string, functionName: string, opts) => {
+      const target = toBase58Address(address)
       await writeAction({
         title: 'Contract Transaction',
         summary: {
@@ -55,11 +58,11 @@ export function registerContractCommands(program: Command) {
         execute: async (kit) =>
           kit.runtime.contract
             .write({
-              address,
+              address: target,
               functionName,
               args: JSON.parse(opts.args),
               callValue: parseValue(opts.value),
-              abi: await resolveCallAbi(kit.runtime, address, opts.abi),
+              abi: await resolveCallAbi(kit.runtime, target, opts.abi),
             })
             .then(toCliTxResult),
       })

@@ -5,13 +5,17 @@ import { outputError, withSpinner } from '../lib/output'
 import { resolveTokenAddress, getSymbolOrAddress } from '../lib/tokens'
 import { getContractAddress } from '@sun-protocol/sun-sdk-chains'
 import type { Network } from '@sun-protocol/sun-sdk-core'
-import type { V4PositionSnapshot } from '@sun-protocol/sun-sdk-protocols'
+import {
+  createContextExecutor,
+  executeTransactionPlan,
+  type TransactionPlan,
+  type V4PositionSnapshot,
+} from '@sun-protocol/sun-sdk-protocols'
 import type { V4PoolKey } from '@sun-protocol/sun-sdk-sunswap-v4'
 import { TronWeb } from 'tronweb'
 import {
   DEFAULT_V3_FEE,
   DEFAULT_V4_FEE,
-  CLI_V3_FACTORY,
   TRX_ADDRESS,
   WTRX_MAINNET,
   WTRX_NILE,
@@ -78,6 +82,18 @@ function getV2Factory(network: string): string {
 
 function parseOptionalSlippage(value: string | undefined): ParsedDecimalSlippage | undefined {
   return value === undefined ? undefined : parseDecimalSlippage(value)
+}
+
+function v4PaymentLimits(plan: TransactionPlan, token0: string, token1: string) {
+  const action = plan.transactions.find((item) => item.type === 'contract-call')
+  if (!action || action.type !== 'contract-call') {
+    throw new Error('V4 transaction plan is missing the liquidity call')
+  }
+  const limit = (token: string) =>
+    token === TRX_ADDRESS
+      ? String(action.callValue ?? 0n)
+      : (action.tokenRequirements?.find((item) => item.token === token)?.amount ?? '0')
+  return { 'Max Amount0 (raw)': limit(token0), 'Max Amount1 (raw)': limit(token1) }
 }
 
 function invalidParamsError(message: string): Error & { code: string } {
@@ -408,6 +424,7 @@ export function registerLiquidityCommands(program: Command) {
               amountBDesired: amountB,
               amountAMin: opts.minA,
               amountBMin: opts.minB,
+              slippage: '5%',
               approvalAmount: 'exact',
               recipient: opts.to,
               ttlSeconds: 1800,
@@ -466,6 +483,7 @@ export function registerLiquidityCommands(program: Command) {
               liquidity: opts.liquidity,
               amountAMin: opts.minA,
               amountBMin: opts.minB,
+              slippage: '5%',
               recipient: opts.to,
               ttlSeconds: 1800,
               deadline: opts.deadline,
@@ -630,11 +648,13 @@ export function registerLiquidityCommands(program: Command) {
               amountInputMode: 'legacy-cli',
               includeComputedMetadata: true,
               pool:
-                opts.pm || BigInt(opts.amount0 ?? '0') === 0n || BigInt(opts.amount1 ?? '0') === 0n
+                network === 'nile' ||
+                opts.pm ||
+                BigInt(opts.amount0 ?? '0') === 0n ||
+                BigInt(opts.amount1 ?? '0') === 0n
                   ? await resolveLegacyV3Pool(sdk, {
                       tokenId: opts.tokenId,
                       positionManager: pm,
-                      factory: opts.pm ? undefined : CLI_V3_FACTORY[assertSdkNetwork(network)],
                     })
                   : undefined,
               amount0Min: opts.min0,
@@ -686,14 +706,15 @@ export function registerLiquidityCommands(program: Command) {
               contracts: withContracts({ sunswapV3PositionManager: pm }),
               tokenId: opts.tokenId,
               liquidity: opts.liquidity,
-              pool: opts.pm
-                ? await resolveLegacyV3Pool(sdk, {
-                    tokenId: opts.tokenId,
-                    positionManager: pm,
-                  })
-                : undefined,
-              amount0Min: opts.min0,
-              amount1Min: opts.min1,
+              pool:
+                network === 'nile' || opts.pm
+                  ? await resolveLegacyV3Pool(sdk, {
+                      tokenId: opts.tokenId,
+                      positionManager: pm,
+                    })
+                  : undefined,
+              amount0Min: opts.min0 ?? '0',
+              amount1Min: opts.min1 ?? '0',
               collectFees: false,
               ttlSeconds: 1800,
               deadline: opts.deadline,
@@ -762,7 +783,7 @@ export function registerLiquidityCommands(program: Command) {
     .option('--recipient <address>', 'NFT recipient')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
     .option('--sqrt-price <value>', 'Initial sqrtPriceX96 (for pool creation)')
-    .option('--create-pool', 'Create pool if it does not exist')
+    .option('--create-pool', 'Compatibility flag; uninitialized pools require --sqrt-price')
     .action(async (opts) => {
       const network = getNetwork()
 
@@ -801,60 +822,67 @@ export function registerLiquidityCommands(program: Command) {
         return
       }
 
+      const summary: Record<string, unknown> = {
+        Token0: `${token0Display} (${token0})`,
+        Token1: `${token1Display} (${token1})`,
+        Fee: opts.fee || `${DEFAULT_V4_FEE} (default)`,
+        'Tick Range':
+          tickLower !== undefined && tickUpper !== undefined
+            ? `[${tickLower}, ${tickUpper}]`
+            : '(auto)',
+        Amount0: opts.amount0 ?? '(not provided)',
+        Amount1: opts.amount1 ?? '(not provided)',
+        Slippage: slippage?.display ?? '0%',
+        Recipient: opts.recipient ?? '(active wallet)',
+        'Create Pool': '(from pool state)',
+        Network: network,
+      }
+      let plan: TransactionPlan
+      let ticks: Awaited<ReturnType<typeof resolveV4MintTicks>>
       await writeAction({
         title: 'V4 Mint Position',
-        summary: {
-          Token0: `${token0Display} (${token0})`,
-          Token1: `${token1Display} (${token1})`,
-          Fee: opts.fee || `${DEFAULT_V4_FEE} (default)`,
-          'Tick Range':
-            tickLower !== undefined && tickUpper !== undefined
-              ? `[${tickLower}, ${tickUpper}]`
-              : '(auto)',
-          Amount0: opts.amount0 ?? '(not provided)',
-          Amount1: opts.amount1 ?? '(not provided)',
-          Slippage: slippage?.display ?? '(default)',
-          Recipient: opts.recipient ?? '(active wallet)',
-          'Create Pool': opts.createPool ? 'Yes' : 'No',
-          Network: network,
-        },
+        summary,
         confirmMsg: 'Mint V4 position?',
         spinnerLabel: 'Minting V4 position...',
         errorLabel: 'V4 mint failed',
-        execute: async (sdk) => {
-          const ticks = await resolveV4MintTicks(sdk, {
+        prepare: async (sdk) => {
+          ticks = await resolveV4MintTicks(sdk, {
             token0,
             token1,
             fee,
             tickLower,
             tickUpper,
             sqrtPriceX96: opts.sqrtPrice,
-            createPool: opts.createPool,
           })
-          return sdk.liquidity.v4.add
-            .execute({
-              token0,
-              token1,
-              fee,
-              ...ticks,
-              amount0: opts.amount0,
-              amount1: opts.amount1,
-              amountInputMode: 'legacy-cli',
-              slippage: slippage?.sdk,
-              includeComputedMetadata: true,
-              transactionMode: 'multicall',
-              recipient: opts.recipient,
-              sweepRecipient: opts.recipient,
-              ttlSeconds: 1800,
-              deadline: opts.deadline,
-              sqrtPriceX96: opts.sqrtPrice,
-            })
-            .then((result) => {
-              const mapped = mapTx(result) as Record<string, unknown>
-              return tickLower === undefined || tickUpper === undefined
-                ? { ...mapped, computedTicks: ticks }
-                : mapped
-            })
+          plan = await sdk.liquidity.v4.add.plan({
+            token0,
+            token1,
+            fee,
+            ...ticks,
+            amount0: opts.amount0,
+            amount1: opts.amount1,
+            amountInputMode: 'legacy-cli',
+            slippage: slippage?.sdk ?? '0%',
+            poolInitializationMode: 'trust-input',
+            includeComputedMetadata: true,
+            transactionMode: 'multicall',
+            recipient: opts.recipient,
+            sweepRecipient: opts.recipient,
+            ttlSeconds: 1800,
+            deadline: opts.deadline,
+            sqrtPriceX96: opts.sqrtPrice,
+          })
+          Object.assign(summary, v4PaymentLimits(plan, token0, token1), {
+            'Tick Range': `[${ticks.tickLower}, ${ticks.tickUpper}]`,
+            'Create Pool': ticks.createPool ? 'Yes' : 'No',
+          })
+        },
+        execute: async (sdk) => {
+          const result = await executeTransactionPlan(plan, createContextExecutor(sdk.context))
+          const mapped = mapTx(result) as Record<string, unknown>
+          return tickLower === undefined || tickUpper === undefined
+            ? { ...mapped, computedTicks: ticks }
+            : mapped
         },
         summarizeResult: (result: any) => {
           const out: Record<string, unknown> = {}
@@ -918,10 +946,11 @@ export function registerLiquidityCommands(program: Command) {
         Fee: expectedFee ?? '(from tokenId)',
         Amount0: opts.amount0 ?? '(not provided)',
         Amount1: opts.amount1 ?? '(not provided)',
-        Slippage: slippage?.display ?? '(default)',
+        Slippage: slippage?.display ?? '0%',
         Network: network,
       }
       const loadPosition = createV4PositionLoader(opts.tokenId, expectedPair, expectedFee)
+      let plan: TransactionPlan
 
       await writeAction({
         title: 'V4 Increase Liquidity',
@@ -934,34 +963,35 @@ export function registerLiquidityCommands(program: Command) {
             opts.amount0,
             opts.amount1,
           )
-          Object.assign(summary, v4PositionTokenSummary(prepared.poolKey, network), {
-            Amount0: amount0 ?? '(not provided)',
-            Amount1: amount1 ?? '(not provided)',
+          plan = await sdk.liquidity.v4.increase.plan({
+            tokenId: opts.tokenId,
+            amount0,
+            amount1,
+            amountInputMode: 'legacy-cli',
+            slippage: slippage?.sdk ?? '0%',
+            includeComputedMetadata: true,
+            transactionMode: 'multicall',
+            ttlSeconds: 1800,
+            deadline: opts.deadline,
           })
+          const { currency0, currency1 } = prepared.poolKey
+          Object.assign(
+            summary,
+            v4PositionTokenSummary(prepared.poolKey, network),
+            v4PaymentLimits(plan, currency0, currency1),
+            {
+              Amount0: amount0 ?? '(not provided)',
+              Amount1: amount1 ?? '(not provided)',
+            },
+          )
         },
         confirmMsg: 'Increase V4 liquidity?',
         spinnerLabel: 'Increasing V4 liquidity...',
         errorLabel: 'V4 increase liquidity failed',
         execute: async (sdk) => {
           const prepared = await loadPosition(sdk)
-          const [amount0, amount1] = orderV4PositionValues(
-            prepared.reversed,
-            opts.amount0,
-            opts.amount1,
-          )
-          return sdk.liquidity.v4.increase
-            .execute({
-              tokenId: opts.tokenId,
-              amount0,
-              amount1,
-              amountInputMode: 'legacy-cli',
-              slippage: slippage?.sdk,
-              includeComputedMetadata: true,
-              transactionMode: 'multicall',
-              ttlSeconds: 1800,
-              deadline: opts.deadline,
-            })
-            .then(mapTx)
+          const result = await executeTransactionPlan(plan, createContextExecutor(sdk.context))
+          return mapTx(result, prepared.reversed)
         },
         summarizeResult: (result: any) => {
           const out: Record<string, unknown> = {}

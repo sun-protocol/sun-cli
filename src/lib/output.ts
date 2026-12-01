@@ -138,10 +138,13 @@ export function getErrorDetail(error: unknown): string | undefined {
   return `${message}: ${reason}`.slice(0, MAX_ERROR_DETAIL_LENGTH)
 }
 
-export function outputError(message: string, error?: unknown) {
+export function outputError(message: string, error?: unknown, code?: string) {
   const detail = getErrorDetail(error)
   if (isJsonMode()) {
-    const payload: Record<string, unknown> = { error: message, code: classifyError(message, error) }
+    const payload: Record<string, unknown> = {
+      error: message,
+      code: code ?? classifyError(message, error),
+    }
     if (detail && detail !== message) {
       payload.detail = detail
     }

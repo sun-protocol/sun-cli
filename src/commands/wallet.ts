@@ -6,6 +6,7 @@ import { output, outputError } from '../lib/output'
 import { readBalances } from '@sun-protocol/sun-sdk-runtime'
 import { assertTronAddress } from '@sun-protocol/sun-sdk-core'
 import { TRX_ADDRESS } from '../lib/sdk/constants'
+import { toBase58Address } from '../lib/sdk/compat'
 
 async function readBalancesWithLegacyNativeRule(
   tronClient: Parameters<typeof readBalances>[0],
@@ -68,18 +69,23 @@ export function registerWalletCommands(program: Command) {
         execute: async (sdk) => {
           const owner = opts.owner || (await sdk.runtime.getAddress())
           if (!owner)
-            throw new Error(
-              'Wallet required. Set agent-wallet credentials before running this command.',
+            throw Object.assign(
+              new Error(
+                'Wallet required. Set agent-wallet credentials before running this command.',
+              ),
+              { code: 'NO_WALLET' },
             )
           const balances = await readBalancesWithLegacyNativeRule(
             sdk.runtime.tronClient,
-            owner,
-            tokenList,
+            toBase58Address(owner),
+            tokenList.map((token: string) =>
+              /^trx$/i.test(token) ? 'TRX' : toBase58Address(token),
+            ),
           )
-          return balances.map((item) => ({
+          return balances.map((item, index) => ({
             address: owner,
             type: String(item.token).toUpperCase() === 'TRX' ? 'TRX' : 'TRC20',
-            tokenAddress: String(item.token).toUpperCase() === 'TRX' ? undefined : item.token,
+            tokenAddress: item.token === 'TRX' ? undefined : tokenList[index],
             balance: item.balance,
           }))
         },

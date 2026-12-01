@@ -1,4 +1,10 @@
 import { Command } from 'commander'
+import { assertTronAddress, formatUnits, type JsonObject } from '@sun-protocol/sun-sdk-core'
+import {
+  planRouterPermit2Authorization,
+  type SwapRouterPlanInput,
+  type TransactionPlan,
+} from '@sun-protocol/sun-sdk-protocols'
 import { getNetwork } from '../lib/context'
 import { writeAction, writeRuntimeAction, readRuntimeAction as readAction } from '../lib/command'
 import { isJsonMode, output, outputError, withSpinner } from '../lib/output'
@@ -6,6 +12,8 @@ import { resolveTokenAddress, getSymbolOrAddress } from '../lib/tokens'
 import { toCliTxResult } from '../lib/sdk/compat'
 import { resolveCallAbi } from '../lib/sdk/factory'
 import { parseDecimalSlippage } from '../lib/slippage'
+import { TRX_ADDRESS, WTRX_MAINNET } from '../lib/sdk/constants'
+import type { CliSunSDK } from '../lib/sdk/types'
 
 const ROUTER_API: Record<string, string> = {
   mainnet: 'https://rot.endjgfsv.link',
@@ -20,8 +28,59 @@ interface RouteData {
   impact: string
 }
 
-function selectSwapRoute(quote: any): any {
-  return quote.bestRoute ?? quote.route ?? quote.routes?.[0]
+const ROUTER_ALLOWANCE_TTL_SECONDS = 3600
+const SUNPUMP_TRADING_STATE = 1
+
+/** Compose the CLI's authorization policy using the public SUN SDK 0.2.1 planner. */
+async function executeRouterSwap(sdk: CliSunSDK, input: SwapRouterPlanInput) {
+  const router = sdk.swap.router
+  if (input.quote.kind === 'wtrx' || input.quote.tokenIn === TRX_ADDRESS) {
+    return router.execute(input)
+  }
+
+  const plan = await router.plan({ ...input, approval: 'none' })
+  if (!plan.owner) throw new Error('Router swap plan is missing a wallet')
+  const authorization = await planRouterPermit2Authorization(sdk.context, {
+    owner: plan.owner,
+    token: assertTronAddress(input.quote.tokenIn, 'tokenIn'),
+    amount: input.quote.amountIn,
+    approval: 'auto',
+    approveAmountType: 'exact',
+    ttlSeconds: ROUTER_ALLOWANCE_TTL_SECONDS,
+  })
+  if (authorization.mode !== 'typed-data') {
+    return router.execute({ ...plan, approvals: authorization.actions })
+  }
+
+  const [transaction] = plan.transactions
+  const { signatureActionId, permitSingle } = authorization
+  if (
+    plan.transactions.length !== 1 ||
+    transaction?.type !== 'deferred-contract-call' ||
+    transaction.materialization.kind !== 'universal-router-swap' ||
+    !signatureActionId ||
+    !permitSingle
+  ) {
+    throw new Error('Router swap plan cannot use the requested Permit2 authorization')
+  }
+
+  return router.execute({
+    ...plan,
+    approvals: authorization.actions,
+    transactions: [
+      {
+        ...transaction,
+        materialization: {
+          ...transaction.materialization,
+          data: {
+            ...transaction.materialization.data,
+            signatureActionId,
+            permitSingle: permitSingle as JsonObject,
+          },
+        },
+      },
+    ],
+  })
 }
 
 async function fetchSwapQuote(
@@ -87,24 +146,72 @@ export function registerSwapCommands(program: Command) {
 
       const tokenInDisplay = getSymbolOrAddress(tokenIn, network)
       const tokenOutDisplay = getSymbolOrAddress(tokenOut, network)
+      const trxIn = tokenIn === TRX_ADDRESS
+      const trxOut = tokenOut === TRX_ADDRESS
+      const pumpToken = trxIn ? tokenOut : tokenIn
+      const canUseSunPump = network === 'mainnet' && trxIn !== trxOut && pumpToken !== WTRX_MAINNET
+      const summary = {
+        'Token In': `${tokenInDisplay} (${tokenIn})`,
+        'Token Out': `${tokenOutDisplay} (${tokenOut})`,
+        'Amount In': amountIn,
+        Slippage: slippage.display,
+        Venue: canUseSunPump ? 'Auto (SunPump or Universal Router)' : 'Universal Router / WTRX',
+        Network: network,
+      }
+      let pumpSwap: { plan: TransactionPlan; route: RouteData } | undefined
 
       await writeAction({
         title: 'Swap Preview',
-        summary: {
-          'Token In': `${tokenInDisplay} (${tokenIn})`,
-          'Token Out': `${tokenOutDisplay} (${tokenOut})`,
-          'Amount In': amountIn,
-          Slippage: slippage.display,
-          Network: network,
+        summary,
+        prepare: async (sdk) => {
+          const isTrading =
+            canUseSunPump &&
+            (await sdk.pump.state({ token: pumpToken }).catch(() => undefined)) ===
+              SUNPUMP_TRADING_STATE
+          if (!isTrading) {
+            const wrapped = trxIn !== trxOut && pumpToken === sdk.chain.contracts.wtrx
+            summary.Venue = wrapped ? 'WTRX' : 'Universal Router'
+            return
+          }
+          const input = { token: pumpToken, slippage: slippage.sdk, launchpadOnly: true }
+          const plan = trxIn
+            ? await sdk.pump.buy.plan({ ...input, trxAmount: amountIn })
+            : await sdk.pump.sell.plan({ ...input, tokenAmount: amountIn })
+          const quotedOut = trxIn ? plan.metadata.quotedTokenAmount : plan.metadata.quotedTrxAmount
+          if (typeof quotedOut !== 'string')
+            throw new Error('SunPump plan is missing a quote amount')
+          pumpSwap = {
+            plan,
+            route: {
+              amountIn,
+              amountOut: quotedOut,
+              symbols: trxIn ? ['TRX', 'MEME'] : ['MEME', 'TRX'],
+              poolVersions: ['sunpump'],
+              impact: 'N/A',
+            },
+          }
+          summary.Venue = 'SunPump'
         },
         confirmMsg: 'Execute this swap?',
         spinnerLabel: 'Executing swap...',
         errorLabel: 'Swap failed',
         execute: async (sdk) => {
-          const quote = await sdk.swap.router.quote({ tokenIn, tokenOut, amountIn })
-          const route = selectSwapRoute(quote)
-          if (!route) throw new Error('No route available for this token pair')
-          const result = await sdk.swap.router.execute({
+          if (pumpSwap) {
+            const result = trxIn
+              ? await sdk.pump.buy.execute(pumpSwap.plan)
+              : await sdk.pump.sell.execute(pumpSwap.plan)
+            if (result.finalResult?.type !== 'transaction') {
+              throw new Error('SunPump swap did not return a transaction')
+            }
+            return { txid: result.finalResult.txid, route: pumpSwap.route }
+          }
+          const quote = await sdk.swap.router.quote({
+            tokenIn,
+            tokenOut,
+            amountIn,
+          })
+          const route = quote.kind === 'wtrx' ? quote.route : quote.bestRoute
+          const result = await executeRouterSwap(sdk, {
             quote,
             route,
             slippage: slippage.sdk,
@@ -113,13 +220,22 @@ export function registerSwapCommands(program: Command) {
           })
           return {
             txid: (toCliTxResult(result) as { txid: string }).txid,
-            route: {
-              amountIn: route.amountIn,
-              amountOut: route.amountOut,
-              symbols: route.symbols,
-              poolVersions: route.poolVersions,
-              impact: route.impact,
-            },
+            route:
+              quote.kind === 'wtrx'
+                ? {
+                    amountIn: formatUnits(BigInt(quote.amountIn), 6),
+                    amountOut: formatUnits(BigInt(quote.amountOut), 6),
+                    symbols: [tokenInDisplay, tokenOutDisplay],
+                    poolVersions: ['wtrx'],
+                    impact: '0',
+                  }
+                : {
+                    amountIn: quote.bestRoute.amountIn,
+                    amountOut: quote.bestRoute.amountOut,
+                    symbols: quote.bestRoute.symbols,
+                    poolVersions: quote.bestRoute.poolVersions,
+                    impact: quote.bestRoute.impact,
+                  },
           }
         },
         onSuccess: async (result: any) => {

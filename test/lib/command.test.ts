@@ -360,4 +360,18 @@ describe('readApiAction parsing', () => {
     expect(err.message).toBe('server error')
     expect(err.code).toBe('API_ERROR')
   })
+
+  it('treats an empty successful HTTP response as an API error', async () => {
+    const { mod, output, outputError } = loadModule()
+    await mod.readApiAction({
+      spinnerLabel: 'Loading...',
+      errorLabel: 'Failed',
+      execute: async () => undefined,
+    })
+    expect(output).not.toHaveBeenCalled()
+    expect(outputError.mock.calls[0][1]).toMatchObject({
+      code: 'API_ERROR',
+      message: 'Empty API response',
+    })
+  })
 })

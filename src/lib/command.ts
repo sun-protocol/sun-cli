@@ -159,6 +159,7 @@ export function parseApiResponse<T = unknown>(
   data: T
   pagination?: ApiPagination
 } {
+  if (raw === undefined || raw === null) throw new SunApiError('Empty API response', 0)
   assertApiOk(raw)
   const data = unwrapApiData(raw)
   const pagination = readPagination(data) ?? readPagination(raw)
@@ -262,6 +263,8 @@ export interface ReadActionOpts<T = any, Client = CliSunSDK> {
   tableConfig?: { headers: string[]; toRow: (item: any) => string[] }
   /** Error label prefix */
   errorLabel: string
+  /** Stable CLI error code for this command. */
+  errorCode?: string
   /** Optional transform before output */
   transform?: (result: T) => unknown
 }
@@ -287,7 +290,7 @@ async function runReadAction<T, Client>(
     const data = opts.transform ? opts.transform(result) : result
     output(data, opts.tableConfig)
   } catch (err: any) {
-    outputError(opts.errorLabel, err)
+    outputError(opts.errorLabel, err, opts.errorCode)
   }
 }
 
@@ -318,7 +321,7 @@ export async function readApiAction<T>(opts: ReadApiActionOpts<T>): Promise<void
 
     let data: unknown = raw
     let pagination: ApiPagination | undefined
-    if (opts.parseApi !== false) {
+    if (opts.parseApi !== false || raw === undefined || raw === null) {
       const parsed = parseApiResponse(raw)
       data = parsed.data
       pagination = parsed.pagination
@@ -329,6 +332,6 @@ export async function readApiAction<T>(opts: ReadApiActionOpts<T>): Promise<void
 
     if (pagination) printPaginationFooter(pagination)
   } catch (err: any) {
-    outputError(opts.errorLabel, err)
+    outputError(opts.errorLabel, err, err?.code === 'SDK_API_ERROR' ? 'API_ERROR' : undefined)
   }
 }

@@ -1,5 +1,6 @@
 import { TickMath } from '@sun-protocol/sun-sdk-sunswap-v3'
 import {
+  buildV4PoolSlot0Read,
   computeV4PoolId,
   createV4PoolKey,
   encodeV4PoolParameters,
@@ -16,7 +17,7 @@ const token1 = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
 const input = { token0, token1, fee: 500 }
 
 function mockSdk(read: jest.Mock): CliSunSDK {
-  return { network: 'nile', liquidity: { v4: { read } } } as unknown as CliSunSDK
+  return { network: 'nile', runtime: { readContract: read } } as unknown as CliSunSDK
 }
 
 describe('V4 mint automatic ticks', () => {
@@ -27,24 +28,30 @@ describe('V4 mint automatic ticks', () => {
     [100, 1, 0, -100, 100],
     [10000, 200, 4000, -16000, 24000],
     [2500, 10, 12347, 11350, 13350],
+    [100, 1, 887230, 887130, 887272],
+    [100, 1, -887230, -887272, -887130],
   ])(
     'derives the legacy 100-spacing range for fee %i at tick %i',
     async (fee, tickSpacing, tick, tickLower, tickUpper) => {
       const read = jest.fn().mockResolvedValue({ sqrtPriceX96: '1', tick })
       const result = await resolveV4MintTicks(mockSdk(read), { ...input, fee })
 
-      expect(result).toEqual({ tickSpacing, tickLower, tickUpper, createPool: undefined })
-      expect(read).toHaveBeenCalledWith({
-        poolId: computeV4PoolId(
-          createV4PoolKey({
-            network: 'nile',
-            currencyA: token0,
-            currencyB: token1,
-            fee,
-            parameters: encodeV4PoolParameters({ tickSpacing }),
-          }),
-        ),
-      })
+      expect(result).toEqual({ tickSpacing, tickLower, tickUpper, createPool: false })
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(read).toHaveBeenCalledWith(
+        buildV4PoolSlot0Read({
+          network: 'nile',
+          poolId: computeV4PoolId(
+            createV4PoolKey({
+              network: 'nile',
+              currencyA: token0,
+              currencyB: token1,
+              fee,
+              parameters: encodeV4PoolParameters({ tickSpacing }),
+            }),
+          ),
+        }),
+      )
     },
   )
 
@@ -66,21 +73,25 @@ describe('V4 mint automatic ticks', () => {
       await resolveV4MintTicks(mockSdk(read), {
         ...input,
         sqrtPriceX96: TickMath.getSqrtRatioAtTick(0).toString(),
-        createPool: true,
       }),
-    ).toMatchObject({ tickLower: 500, tickUpper: 2500, createPool: true })
+    ).toMatchObject({ tickLower: 500, tickUpper: 2500, createPool: false })
   })
 
-  it.each(['missing', 'uninitialized'])('uses the initial price for a %s pool', async (state) => {
-    const read =
-      state === 'missing'
-        ? jest.fn().mockRejectedValue(new Error('Pool unavailable'))
-        : jest.fn().mockResolvedValue({ sqrtPriceX96: '0', tick: 0 })
+  it('uses the initial price for an uninitialized pool', async () => {
+    const read = jest.fn().mockResolvedValue({ sqrtPriceX96: '0', tick: 0 })
     const result = await resolveV4MintTicks(mockSdk(read), {
       ...input,
       sqrtPriceX96: TickMath.getSqrtRatioAtTick(1200).toString(),
     })
     expect(result).toEqual({ tickSpacing: 10, tickLower: 200, tickUpper: 2200, createPool: true })
+    await expect(
+      resolveV4MintTicks(mockSdk(read), {
+        ...input,
+        tickLower: 0,
+        tickUpper: 3000,
+        sqrtPriceX96: TickMath.getSqrtRatioAtTick(1200).toString(),
+      }),
+    ).resolves.toEqual({ tickSpacing: 10, tickLower: 0, tickUpper: 3000, createPool: true })
   })
 
   it('fails if the pool is uninitialized and no initial price is available', async () => {
@@ -90,7 +101,7 @@ describe('V4 mint automatic ticks', () => {
     })
   })
 
-  it('does not turn a pool read failure into a static tick range', async () => {
+  it('does not derive ticks on a slot0 read failure without an explicit initial price', async () => {
     const cause = new Error('RPC unavailable')
     const read = jest.fn().mockRejectedValue(cause)
     await expect(resolveV4MintTicks(mockSdk(read), input)).rejects.toMatchObject({
@@ -99,8 +110,18 @@ describe('V4 mint automatic ticks', () => {
     })
   })
 
+  it('preserves the old explicit initial-price fallback if slot0 fails', async () => {
+    const read = jest.fn().mockRejectedValue(new Error('RPC unavailable'))
+    await expect(
+      resolveV4MintTicks(mockSdk(read), {
+        ...input,
+        sqrtPriceX96: TickMath.getSqrtRatioAtTick(0).toString(),
+      }),
+    ).resolves.toEqual({ tickSpacing: 10, tickLower: -1000, tickUpper: 1000, createPool: true })
+  })
+
   it('rejects an invalid initial sqrt price', async () => {
-    const read = jest.fn().mockRejectedValue(new Error('Pool unavailable'))
+    const read = jest.fn().mockResolvedValue({ sqrtPriceX96: '0', tick: 0 })
     await expect(
       resolveV4MintTicks(mockSdk(read), { ...input, sqrtPriceX96: '0' }),
     ).rejects.toThrow()

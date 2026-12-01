@@ -312,11 +312,16 @@ sun liquidity v3:decrease --token-id 123 --liquidity 1000
 sun liquidity v3:collect  --token-id 123
 ```
 
+When upgrading from 1.x, remove `--abi` from V2 add/remove and V3 mint/increase/decrease/collect
+scripts. These commands use the standard SDK ABI. Use `--router` (V2) or `--pm` (V3) to target
+a different contract that implements the standard interface. Use `sun contract read --abi` or
+`sun contract send --abi` when calling a method with a custom ABI.
+
 **V4:**
 
 ```bash
 sun liquidity v4:mint     --token0 TRX --token1 USDT --amount0 1000000 --amount1 290000
-sun liquidity v4:mint     --token0 TRX --token1 USDT --amount0 1000000 --amount1 290000 --create-pool
+sun liquidity v4:mint     --token0 TRX --token1 USDT --amount0 1000000 --amount1 290000 --sqrt-price <sqrtPriceX96>
 sun liquidity v4:increase --token-id 123 --amount0 500000 --amount1 145000
 sun liquidity v4:decrease --token-id 123 --liquidity 1000
 sun liquidity v4:collect  --token-id 123
@@ -327,6 +332,12 @@ For existing V4 positions, the CLI loads the authoritative pool currencies and f
 `--token-id`. Optional `--token0/--token1` (supplied together) and `--fee` values are treated as
 assertions. If the supplied token order is reversed, the CLI maps amount and minimum fields to the
 position's on-chain currency order before execution.
+
+In V4, `TRX` selects the native TRX pool. If a 1.x script used `TRX` to target the wrapped pool,
+change it to `WTRX`. Existing position commands can omit both token assertions and use the
+currencies stored on-chain. Mint initializes a pool only if it is uninitialized and an initial
+price is provided. Mint and increase default to 0% slippage and show both maximum payment amounts
+before confirmation.
 
 ### Protocol & History
 
