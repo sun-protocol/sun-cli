@@ -2,7 +2,7 @@ import { Command } from 'commander'
 
 const nileSun = 'TWrZRHY9aKQZcyjpovdH6qeCEyYZrRQDZt'
 const nileUsdt = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
-const legacyV3Pool = {
+const v3PoolState = {
   sqrtRatioX96: '79228162514264337593543950336',
   liquidity: '1000000',
   tickCurrent: 0,
@@ -60,7 +60,7 @@ describe('liquidity SDK integration', () => {
     }))
     jest.doMock('../../src/lib/context', () => ({ getNetwork: () => 'nile' }))
     jest.doMock('../../src/lib/sdk/liquidity-v3', () => ({
-      resolveLegacyV3Pool: async () => legacyV3Pool,
+      resolveV3PoolState: async () => v3PoolState,
     }))
     jest.doMock('@sun-protocol/sun-sdk-protocols', () => ({
       ...jest.requireActual('@sun-protocol/sun-sdk-protocols'),
@@ -304,7 +304,7 @@ describe('liquidity SDK integration', () => {
         tokenId: '7',
         amount0: '100',
         amount1: '200',
-        pool: legacyV3Pool,
+        pool: v3PoolState,
         amount0Min: '11',
         amount1Min: '22',
         amountInputMode: 'legacy-cli',
@@ -326,7 +326,7 @@ describe('liquidity SDK integration', () => {
     const execute = jest.fn().mockResolvedValue({ txids: ['v3-increase-tx'] })
 
     await action.execute({ liquidity: { v3: { increase: { execute } } } })
-    expect(execute.mock.calls[0][0].pool).toEqual(legacyV3Pool)
+    expect(execute.mock.calls[0][0].pool).toEqual(v3PoolState)
   })
 
   it('preserves automatic V3 mint ticks through the SDK tick range width', async () => {
@@ -385,7 +385,7 @@ describe('liquidity SDK integration', () => {
       expect.objectContaining({
         tokenId: '7',
         liquidity: '100',
-        pool: legacyV3Pool,
+        pool: v3PoolState,
         amount0Min: '11',
         amount1Min: '22',
         collectFees: false,
@@ -405,7 +405,7 @@ describe('liquidity SDK integration', () => {
 
     await action.execute({ positions: { v3: { remove: { execute } } } })
     expect(execute.mock.calls[0][0]).toMatchObject({
-      pool: legacyV3Pool,
+      pool: v3PoolState,
       amount0Min: '0',
       amount1Min: '0',
     })

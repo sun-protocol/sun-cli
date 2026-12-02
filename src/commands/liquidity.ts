@@ -23,7 +23,7 @@ import {
 } from '../lib/sdk/constants'
 import { createReadonlyTronWeb } from '../lib/sdk/factory'
 import { toCliTxResult } from '../lib/sdk/compat'
-import { resolveLegacyV3Pool } from '../lib/sdk/liquidity-v3'
+import { resolveV3PoolState } from '../lib/sdk/liquidity-v3'
 import { resolveV4MintTicks } from '../lib/sdk/liquidity-v4'
 import type { CliSunSDK } from '../lib/sdk/types'
 import { parseDecimalSlippage, type ParsedDecimalSlippage } from '../lib/slippage'
@@ -608,7 +608,7 @@ export function registerLiquidityCommands(program: Command) {
               tokenA: token0,
               tokenB: token1,
               fee: opts.fee ? parseInt(opts.fee) : DEFAULT_V3_FEE,
-              pool: await resolveLegacyV3Pool(sdk, {
+              pool: await resolveV3PoolState(sdk, {
                 token0,
                 token1,
                 fee: opts.fee ? parseInt(opts.fee) : DEFAULT_V3_FEE,
@@ -693,7 +693,7 @@ export function registerLiquidityCommands(program: Command) {
                 opts.pm ||
                 BigInt(opts.amount0 ?? '0') === 0n ||
                 BigInt(opts.amount1 ?? '0') === 0n
-                  ? await resolveLegacyV3Pool(sdk, {
+                  ? await resolveV3PoolState(sdk, {
                       tokenId: opts.tokenId,
                       positionManager: pm,
                     })
@@ -749,7 +749,7 @@ export function registerLiquidityCommands(program: Command) {
               liquidity: opts.liquidity,
               pool:
                 network === 'nile' || opts.pm
-                  ? await resolveLegacyV3Pool(sdk, {
+                  ? await resolveV3PoolState(sdk, {
                       tokenId: opts.tokenId,
                       positionManager: pm,
                     })

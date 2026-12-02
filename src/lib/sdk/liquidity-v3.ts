@@ -11,8 +11,8 @@ function address(value: unknown): string {
     : TronWeb.address.fromHex(raw.startsWith('0x') ? `41${raw.slice(2)}` : raw)
 }
 
-/** Look up the exact legacy CLI pool on-chain; do not assume the SDK's factory/init-code hash. */
-export async function resolveLegacyV3Pool(
+/** Resolve V3 pool state from the configured factory or the supplied position manager. */
+export async function resolveV3PoolState(
   sdk: CliSunSDK,
   input: {
     token0?: string

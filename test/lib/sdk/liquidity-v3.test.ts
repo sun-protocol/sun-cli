@@ -1,6 +1,6 @@
-import { resolveLegacyV3Pool } from '../../../src/lib/sdk/liquidity-v3'
+import { resolveV3PoolState } from '../../../src/lib/sdk/liquidity-v3'
 
-describe('legacy CLI V3 deployment', () => {
+describe('V3 pool state resolution', () => {
   it('uses the standard positions ABI for a CLI-supplied position manager', async () => {
     const pm = 'TPQzqHbCzQfoVdAV6bLwGDos8Lk2UjXz2R'
     const factory = 'TLJWAScHZ4Qmk1axyKMzrnoYuu2pSLer1F'
@@ -16,7 +16,7 @@ describe('legacy CLI V3 deployment', () => {
       { success: true, value: '456' },
       { success: true, value: '10' },
     ])
-    await resolveLegacyV3Pool(
+    await resolveV3PoolState(
       { network: 'nile', runtime: { contract: { read }, readContract, multicall } } as never,
       {
         tokenId: '706',
@@ -44,10 +44,10 @@ describe('legacy CLI V3 deployment', () => {
     )
   })
 
-  it('rejects a missing legacy pool without substituting an SDK deployment', async () => {
+  it('rejects a missing pool in the configured factory', async () => {
     const read = jest.fn().mockResolvedValue('T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb')
     await expect(
-      resolveLegacyV3Pool({ network: 'nile', runtime: { contract: { read } } } as never, {
+      resolveV3PoolState({ network: 'nile', runtime: { contract: { read } } } as never, {
         token0: 'TYsbWxNnyTgsZaTFaue9hqpxkU3Fkco94a',
         token1: 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf',
         fee: 500,
@@ -55,7 +55,7 @@ describe('legacy CLI V3 deployment', () => {
     ).rejects.toThrow('V3 pool not found')
   })
 
-  it('uses the legacy factory getPool result instead of deriving a different pool from SDK defaults', async () => {
+  it('uses the network factory when no position manager is supplied', async () => {
     const token0 = 'TYsbWxNnyTgsZaTFaue9hqpxkU3Fkco94a'
     const token1 = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
     const pool = 'TE6MBGu85TcLvDpxMM9PjVobWi1kxDkjcW'
@@ -66,7 +66,7 @@ describe('legacy CLI V3 deployment', () => {
       { success: true, value: '10' },
     ])
     const sdk = { network: 'nile', runtime: { contract: { read }, multicall } }
-    await expect(resolveLegacyV3Pool(sdk as never, { token0, token1, fee: 500 })).resolves.toEqual({
+    await expect(resolveV3PoolState(sdk as never, { token0, token1, fee: 500 })).resolves.toEqual({
       sqrtRatioX96: '123',
       tickCurrent: 25700,
       liquidity: '456',
