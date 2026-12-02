@@ -19,12 +19,13 @@ function v4PositionSnapshot() {
 
 function v4Plan() {
   return {
+    owner: nileSun,
     transactions: [
       {
         type: 'contract-call',
         tokenRequirements: [
-          { token: nileSun, amount: '100' },
-          { token: nileUsdt, amount: '200' },
+          { token: nileSun, spender: nileUsdt, amount: '100' },
+          { token: nileUsdt, spender: nileUsdt, amount: '200' },
         ],
       },
     ],
@@ -64,6 +65,7 @@ describe('liquidity SDK integration', () => {
     jest.doMock('@sun-protocol/sun-sdk-protocols', () => ({
       ...jest.requireActual('@sun-protocol/sun-sdk-protocols'),
       createContextExecutor: jest.fn(),
+      planRouterPermit2Authorization: jest.fn(async () => ({ actions: [] })),
       executeTransactionPlan: jest.fn(async (plan) => ({
         plan,
         finalResult: { type: 'transaction', txid: 'v4-tx' },
@@ -447,6 +449,8 @@ describe('liquidity SDK integration', () => {
         amount0: '100',
         amountInputMode: 'legacy-cli',
         slippage: '0%',
+        roundingMode: 'floor',
+        approval: 'none',
         recipient: 'TOwner',
         sweepRecipient: 'TOwner',
       }),
@@ -532,7 +536,7 @@ describe('liquidity SDK integration', () => {
     expect(plan).not.toHaveBeenCalled()
   })
 
-  it('preserves the V4 info output shape while using corrected SDK values', async () => {
+  it('preserves the V4 info tick-spacing placeholder when the SDK does not supply it', async () => {
     const readAction = jest.fn().mockResolvedValue(undefined)
     jest.doMock('../../src/lib/command', () => ({
       writeAction: jest.fn().mockResolvedValue(undefined),
@@ -561,7 +565,7 @@ describe('liquidity SDK integration', () => {
       currency0: 'TToken0',
       currency1: 'TToken1',
       fee: '500',
-      tickSpacing: 10,
+      tickSpacing: 0,
       tickLower: -120,
       tickUpper: 120,
       liquidity: '199999',
@@ -602,11 +606,25 @@ describe('liquidity SDK integration', () => {
       amount0: undefined,
       amount1: '200',
       amountInputMode: 'legacy-cli',
-      slippage: '1%',
+      slippage: '0.01%',
+      roundingMode: 'floor',
+      approval: 'none',
       includeComputedMetadata: true,
       transactionMode: 'multicall',
       ttlSeconds: 1800,
       deadline: undefined,
+    })
+    expect(action.summary.Slippage).toBe('0.01%')
+    const { planRouterPermit2Authorization } = require('@sun-protocol/sun-sdk-protocols')
+    expect(planRouterPermit2Authorization).toHaveBeenCalledTimes(2)
+    expect(planRouterPermit2Authorization).toHaveBeenCalledWith(undefined, {
+      owner: nileSun,
+      token: nileUsdt,
+      spender: nileUsdt,
+      amount: '200',
+      approval: 'approve',
+      approveAmountType: 'exact',
+      ttlSeconds: 3600,
     })
   })
 

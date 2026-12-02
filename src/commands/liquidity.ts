@@ -8,6 +8,7 @@ import type { Network } from '@sun-protocol/sun-sdk-core'
 import {
   createContextExecutor,
   executeTransactionPlan,
+  planRouterPermit2Authorization,
   type TransactionPlan,
   type V4PositionSnapshot,
 } from '@sun-protocol/sun-sdk-protocols'
@@ -23,7 +24,7 @@ import {
 import { createReadonlyTronWeb } from '../lib/sdk/factory'
 import { toCliTxResult } from '../lib/sdk/compat'
 import { resolveLegacyV3Pool } from '../lib/sdk/liquidity-v3'
-import { resolveV4MintTicks, v4TickSpacingForFee } from '../lib/sdk/liquidity-v4'
+import { resolveV4MintTicks } from '../lib/sdk/liquidity-v4'
 import type { CliSunSDK } from '../lib/sdk/types'
 import { parseDecimalSlippage, type ParsedDecimalSlippage } from '../lib/slippage'
 
@@ -82,6 +83,46 @@ function getV2Factory(network: string): string {
 
 function parseOptionalSlippage(value: string | undefined): ParsedDecimalSlippage | undefined {
   return value === undefined ? undefined : parseDecimalSlippage(value)
+}
+
+function parseV4PaymentSlippage(value: string | undefined): ParsedDecimalSlippage {
+  const input = value ?? '0'
+  const tolerance = Number(input)
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input) || tolerance > 100) {
+    throw new Error('--slippage must be a percentage between 0 and 100')
+  }
+  // SunKit applied the V4 deposit value as a percentage and rounded the multiplier down.
+  const bips = Math.floor((100 + tolerance) * 100) - 10_000
+  const percent = bips / 100
+  return { bips, sdk: `${percent}%`, display: `${percent.toFixed(2)}%` }
+}
+
+async function withV4PaymentApprovals(
+  sdk: CliSunSDK,
+  plan: TransactionPlan,
+): Promise<TransactionPlan> {
+  const action = plan.transactions.find((transaction) => transaction.type === 'contract-call')
+  if (!action || action.type !== 'contract-call') {
+    throw new Error('V4 transaction plan is missing the liquidity call')
+  }
+  if (!action.tokenRequirements?.length) return plan
+  if (!plan.owner) throw new Error('V4 transaction plan is missing a wallet')
+
+  const approvals: TransactionPlan['approvals'][number][] = []
+  for (const { token, spender, amount } of action.tokenRequirements) {
+    if (BigInt(amount) === 0n) continue
+    const authorization = await planRouterPermit2Authorization(sdk.context, {
+      owner: plan.owner,
+      token,
+      spender,
+      amount,
+      approval: 'approve',
+      approveAmountType: 'exact',
+      ttlSeconds: 3600,
+    })
+    approvals.push(...authorization.actions)
+  }
+  return { ...plan, approvals }
 }
 
 function v4PaymentLimits(plan: TransactionPlan, token0: string, token1: string) {
@@ -779,7 +820,7 @@ export function registerLiquidityCommands(program: Command) {
     .option('--tick-upper <n>', 'Upper tick (auto-computed if omitted)')
     .option('--amount0 <raw>', 'Desired amount of token0')
     .option('--amount1 <raw>', 'Desired amount of token1')
-    .option('--slippage <n>', 'Slippage tolerance as decimal (e.g. 0.01 for 1%)')
+    .option('--slippage <n>', 'Payment tolerance as a percentage (e.g. 0.5 for 0.5%)')
     .option('--recipient <address>', 'NFT recipient')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
     .option('--sqrt-price <value>', 'Initial sqrtPriceX96 (for pool creation)')
@@ -807,9 +848,9 @@ export function registerLiquidityCommands(program: Command) {
       const tickLower = opts.tickLower !== undefined ? parseInt(opts.tickLower) : undefined
       const tickUpper = opts.tickUpper !== undefined ? parseInt(opts.tickUpper) : undefined
 
-      let slippage: ParsedDecimalSlippage | undefined
+      let slippage: ParsedDecimalSlippage
       try {
-        slippage = parseOptionalSlippage(opts.slippage)
+        slippage = parseV4PaymentSlippage(opts.slippage)
       } catch (err) {
         outputError('Invalid --slippage', err)
         return
@@ -832,7 +873,7 @@ export function registerLiquidityCommands(program: Command) {
             : '(auto)',
         Amount0: opts.amount0 ?? '(not provided)',
         Amount1: opts.amount1 ?? '(not provided)',
-        Slippage: slippage?.display ?? '0%',
+        Slippage: slippage.display,
         Recipient: opts.recipient ?? '(active wallet)',
         'Create Pool': '(from pool state)',
         Network: network,
@@ -862,7 +903,9 @@ export function registerLiquidityCommands(program: Command) {
             amount0: opts.amount0,
             amount1: opts.amount1,
             amountInputMode: 'legacy-cli',
-            slippage: slippage?.sdk ?? '0%',
+            slippage: slippage.sdk,
+            roundingMode: 'floor',
+            approval: 'none',
             poolInitializationMode: 'trust-input',
             includeComputedMetadata: true,
             transactionMode: 'multicall',
@@ -872,6 +915,7 @@ export function registerLiquidityCommands(program: Command) {
             deadline: opts.deadline,
             sqrtPriceX96: opts.sqrtPrice,
           })
+          plan = await withV4PaymentApprovals(sdk, plan)
           Object.assign(summary, v4PaymentLimits(plan, token0, token1), {
             'Tick Range': `[${ticks.tickLower}, ${ticks.tickUpper}]`,
             'Create Pool': ticks.createPool ? 'Yes' : 'No',
@@ -910,7 +954,7 @@ export function registerLiquidityCommands(program: Command) {
     .option('--fee <n>', 'Expected pool fee tier (validated against the position)')
     .option('--amount0 <raw>', 'Additional amount of token0')
     .option('--amount1 <raw>', 'Additional amount of token1')
-    .option('--slippage <n>', 'Slippage tolerance as decimal')
+    .option('--slippage <n>', 'Payment tolerance as a percentage (e.g. 0.5 for 0.5%)')
     .option('--deadline <timestamp>', 'Unix timestamp deadline')
     .action(async (opts) => {
       const network = getNetwork()
@@ -924,9 +968,9 @@ export function registerLiquidityCommands(program: Command) {
         return
       }
 
-      let slippage: ParsedDecimalSlippage | undefined
+      let slippage: ParsedDecimalSlippage
       try {
-        slippage = parseOptionalSlippage(opts.slippage)
+        slippage = parseV4PaymentSlippage(opts.slippage)
       } catch (err) {
         outputError('Invalid --slippage', err)
         return
@@ -946,7 +990,7 @@ export function registerLiquidityCommands(program: Command) {
         Fee: expectedFee ?? '(from tokenId)',
         Amount0: opts.amount0 ?? '(not provided)',
         Amount1: opts.amount1 ?? '(not provided)',
-        Slippage: slippage?.display ?? '0%',
+        Slippage: slippage.display,
         Network: network,
       }
       const loadPosition = createV4PositionLoader(opts.tokenId, expectedPair, expectedFee)
@@ -968,12 +1012,15 @@ export function registerLiquidityCommands(program: Command) {
             amount0,
             amount1,
             amountInputMode: 'legacy-cli',
-            slippage: slippage?.sdk ?? '0%',
+            slippage: slippage.sdk,
+            roundingMode: 'floor',
+            approval: 'none',
             includeComputedMetadata: true,
             transactionMode: 'multicall',
             ttlSeconds: 1800,
             deadline: opts.deadline,
           })
+          plan = await withV4PaymentApprovals(sdk, plan)
           const { currency0, currency1 } = prepared.poolKey
           Object.assign(
             summary,
@@ -1175,9 +1222,8 @@ export function registerLiquidityCommands(program: Command) {
             currency0: result.poolKey?.currency0,
             currency1: result.poolKey?.currency1,
             fee: fee === undefined ? undefined : String(fee),
-            tickSpacing:
-              result.poolKey?.tickSpacing ??
-              (Number.isFinite(Number(fee)) ? v4TickSpacingForFee(Number(fee)) : undefined),
+            // Preserve the 1.x output when the position response does not expose tick spacing.
+            tickSpacing: result.poolKey?.tickSpacing ?? 0,
             tickLower: result.tickLower,
             tickUpper: result.tickUpper,
             liquidity: result.liquidity,

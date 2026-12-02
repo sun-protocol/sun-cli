@@ -336,8 +336,10 @@ position's on-chain currency order before execution.
 In V4, `TRX` selects the native TRX pool. If a 1.x script used `TRX` to target the wrapped pool,
 change it to `WTRX`. Existing position commands can omit both token assertions and use the
 currencies stored on-chain. Mint initializes a pool only if it is uninitialized and an initial
-price is provided. Mint and increase default to 0% slippage and show both maximum payment amounts
-before confirmation.
+price is provided. Mint and increase default to 0% payment tolerance and show both maximum payment
+amounts before confirmation. These two commands preserve the 1.x calculation: `--slippage 0.5`
+allows up to 0.5% extra payment, rounded down in raw units. Any new Permit2 allowance for the V4
+position manager covers the planned amount for one hour.
 
 ### Protocol & History
 
