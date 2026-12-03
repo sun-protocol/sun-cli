@@ -79,7 +79,7 @@ describe('liquidity SDK integration', () => {
     registerLiquidityCommands(program)
     await program.parseAsync(['node', 'sun', 'liquidity', ...args], { from: 'node' })
 
-    return writeAction.mock.calls[0][0]
+    return writeAction.mock.lastCall?.[0]
   }
 
   it.each([
@@ -537,7 +537,7 @@ describe('liquidity SDK integration', () => {
     expect(plan).not.toHaveBeenCalled()
   })
 
-  it('preserves the V4 info tick-spacing placeholder when the SDK does not supply it', async () => {
+  it('shows the V4 tick spacing encoded in the pool key and preserves missing-data output', async () => {
     const readAction = jest.fn().mockResolvedValue(undefined)
     jest.doMock('../../src/lib/command', () => ({
       writeAction: jest.fn().mockResolvedValue(undefined),
@@ -555,14 +555,13 @@ describe('liquidity SDK integration', () => {
     )
 
     const action = readAction.mock.calls[0][0]
-    expect(
-      action.transform({
-        poolKey: { currency0: 'TToken0', currency1: 'TToken1', fee: 500 },
-        tickLower: -120,
-        tickUpper: 120,
-        liquidity: '199999',
-      }),
-    ).toEqual({
+    const position = {
+      poolKey: { currency0: 'TToken0', currency1: 'TToken1', fee: 500 },
+      tickLower: -120,
+      tickUpper: 120,
+      liquidity: '199999',
+    }
+    expect(action.transform(position)).toEqual({
       currency0: 'TToken0',
       currency1: 'TToken1',
       fee: '500',
@@ -571,6 +570,65 @@ describe('liquidity SDK integration', () => {
       tickUpper: 120,
       liquidity: '199999',
     })
+    const { encodeV4PoolParameters } = require('@sun-protocol/sun-sdk-sunswap-v4')
+    for (const tickSpacing of [10, 37]) {
+      const parameters = encodeV4PoolParameters({ tickSpacing })
+      expect(
+        action.transform({ ...position, poolKey: { ...position.poolKey, parameters } }),
+      ).toMatchObject({ tickSpacing })
+    }
+  })
+
+  it.each([
+    ['v4:mint', '28.08', '28.08%', '28.08%'],
+    ['v4:increase', '28.079999999999999999', '28.07%', '28.07%'],
+    ['v4:increase', '100.000000000000000000', '100%', '100.00%'],
+  ])(
+    'preserves the exact V4 %s payment tolerance %s',
+    async (command, slippage, expected, display) => {
+      const args =
+        command === 'v4:mint' ? ['--token0', 'SUN', '--token1', 'USDT'] : ['--token-id', '7']
+      const action = await captureWriteAction([
+        command,
+        ...args,
+        '--amount0',
+        '10000',
+        '--slippage',
+        slippage,
+      ])
+      const plan = jest.fn().mockResolvedValue(v4Plan())
+      await action.prepare({
+        network: 'nile',
+        runtime: { readContract: jest.fn().mockResolvedValue({ sqrtPriceX96: '1', tick: 0 }) },
+        positions: { v4: { read: jest.fn().mockResolvedValue(v4PositionSnapshot()) } },
+        liquidity: { v4: { add: { plan }, increase: { plan } } },
+      })
+      expect(plan).toHaveBeenCalledWith(expect.objectContaining({ slippage: expected }))
+      expect(action.summary.Slippage).toBe(display)
+    },
+  )
+
+  it('rejects V4 slippage above 100% even after many decimal places', async () => {
+    const outputError = jest.fn()
+    jest.doMock('../../src/lib/output', () => ({
+      ...jest.requireActual('../../src/lib/output'),
+      outputError,
+    }))
+    await expect(
+      captureWriteAction([
+        'v4:increase',
+        '--token-id',
+        '7',
+        '--amount0',
+        '1',
+        '--slippage',
+        '100.000000000000000001',
+      ]),
+    ).resolves.toBeUndefined()
+    expect(outputError).toHaveBeenCalledWith(
+      'Invalid --slippage',
+      new Error('--slippage must be a percentage between 0 and 100'),
+    )
   })
 
   it('uses tokenId-derived V4 pool data and legacy CLI amount semantics', async () => {

@@ -12,7 +12,7 @@ import {
   type TransactionPlan,
   type V4PositionSnapshot,
 } from '@sun-protocol/sun-sdk-protocols'
-import type { V4PoolKey } from '@sun-protocol/sun-sdk-sunswap-v4'
+import { decodeV4PoolParameters, type V4PoolKey } from '@sun-protocol/sun-sdk-sunswap-v4'
 import { TronWeb } from 'tronweb'
 import {
   DEFAULT_V3_FEE,
@@ -86,13 +86,14 @@ function parseOptionalSlippage(value: string | undefined): ParsedDecimalSlippage
 }
 
 function parseV4PaymentSlippage(value: string | undefined): ParsedDecimalSlippage {
-  const input = value ?? '0'
-  const tolerance = Number(input)
-  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input) || tolerance > 100) {
+  const match = /^(?:(\d+)(?:\.(\d*))?|\.(\d+))$/.exec(value ?? '0')
+  const whole = Number(match?.[1] ?? '0')
+  const fraction = match?.[2] ?? match?.[3] ?? ''
+  if (!match || whole > 100 || (whole === 100 && /[1-9]/.test(fraction))) {
     throw new Error('--slippage must be a percentage between 0 and 100')
   }
-  // SunKit applied the V4 deposit value as a percentage and rounded the multiplier down.
-  const bips = Math.floor((100 + tolerance) * 100) - 10_000
+  // Truncate fractional basis points so the payment cap stays within the input tolerance.
+  const bips = whole * 100 + Number(fraction.slice(0, 2).padEnd(2, '0'))
   const percent = bips / 100
   return { bips, sdk: `${percent}%`, display: `${percent.toFixed(2)}%` }
 }
@@ -1231,15 +1232,18 @@ export function registerLiquidityCommands(program: Command) {
             tokenId: opts.tokenId,
             contracts: withContracts({ sunswapV4PositionManager: opts.pm }),
           }),
-        transform: (result: any) => {
+        transform: (result) => {
           if (!result) return { error: 'Position not found' }
-          const fee = result.poolKey?.fee
+          const poolKey: (Partial<V4PoolKey> & { tickSpacing?: number }) | undefined =
+            result.poolKey
           return {
-            currency0: result.poolKey?.currency0,
-            currency1: result.poolKey?.currency1,
-            fee: fee === undefined ? undefined : String(fee),
-            // Preserve the 1.x output when the position response does not expose tick spacing.
-            tickSpacing: result.poolKey?.tickSpacing ?? 0,
+            currency0: poolKey?.currency0,
+            currency1: poolKey?.currency1,
+            fee: poolKey?.fee === undefined ? undefined : String(poolKey.fee),
+            tickSpacing:
+              poolKey?.parameters === undefined
+                ? (poolKey?.tickSpacing ?? 0)
+                : decodeV4PoolParameters(poolKey.parameters).tickSpacing,
             tickLower: result.tickLower,
             tickUpper: result.tickUpper,
             liquidity: result.liquidity,
