@@ -125,6 +125,23 @@ async function withV4PaymentApprovals(
   return { ...plan, approvals }
 }
 
+function executeV4PaymentPlan(sdk: CliSunSDK, plan: TransactionPlan) {
+  for (const approval of plan.approvals) {
+    if (
+      approval.type === 'contract-call' &&
+      approval.functionSelector === 'approve(address,address,uint160,uint48)'
+    ) {
+      const expiration = BigInt(String(approval.parameters?.[3]?.value))
+      if (expiration <= BigInt(Math.floor(sdk.context.now() / 1000))) {
+        throw Object.assign(new Error('V4 Permit2 approval expired. Run the command again.'), {
+          code: 'PERMIT2_APPROVAL_EXPIRED',
+        })
+      }
+    }
+  }
+  return executeTransactionPlan(plan, createContextExecutor(sdk.context))
+}
+
 function v4PaymentLimits(plan: TransactionPlan, token0: string, token1: string) {
   const action = plan.transactions.find((item) => item.type === 'contract-call')
   if (!action || action.type !== 'contract-call') {
@@ -910,7 +927,6 @@ export function registerLiquidityCommands(program: Command) {
             includeComputedMetadata: true,
             transactionMode: 'multicall',
             recipient: opts.recipient,
-            sweepRecipient: opts.recipient,
             ttlSeconds: 1800,
             deadline: opts.deadline,
             sqrtPriceX96: opts.sqrtPrice,
@@ -922,7 +938,7 @@ export function registerLiquidityCommands(program: Command) {
           })
         },
         execute: async (sdk) => {
-          const result = await executeTransactionPlan(plan, createContextExecutor(sdk.context))
+          const result = await executeV4PaymentPlan(sdk, plan)
           const mapped = mapTx(result) as Record<string, unknown>
           return tickLower === undefined || tickUpper === undefined
             ? { ...mapped, computedTicks: ticks }
@@ -1037,7 +1053,7 @@ export function registerLiquidityCommands(program: Command) {
         errorLabel: 'V4 increase liquidity failed',
         execute: async (sdk) => {
           const prepared = await loadPosition(sdk)
-          const result = await executeTransactionPlan(plan, createContextExecutor(sdk.context))
+          const result = await executeV4PaymentPlan(sdk, plan)
           return mapTx(result, prepared.reversed)
         },
         summarizeResult: (result: any) => {

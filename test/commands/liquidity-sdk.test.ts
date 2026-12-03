@@ -20,6 +20,7 @@ function v4PositionSnapshot() {
 function v4Plan() {
   return {
     owner: nileSun,
+    approvals: [],
     transactions: [
       {
         type: 'contract-call',
@@ -452,10 +453,10 @@ describe('liquidity SDK integration', () => {
         roundingMode: 'floor',
         approval: 'none',
         recipient: 'TOwner',
-        sweepRecipient: 'TOwner',
       }),
     )
     expect(plan.mock.calls[0][0]).not.toHaveProperty('owner')
+    expect(plan.mock.calls[0][0]).not.toHaveProperty('sweepRecipient')
   })
 
   it('shows the active wallet as the default V4 NFT recipient', async () => {
@@ -626,6 +627,54 @@ describe('liquidity SDK integration', () => {
       approveAmountType: 'exact',
       ttlSeconds: 3600,
     })
+  })
+
+  it.each(
+    [
+      ['v4:mint', '--token0', 'SUN', '--token1', 'USDT'],
+      ['v4:increase', '--token-id', '7'],
+    ].map((args) => ({ command: args[0], args })),
+  )('checks new Permit2 approvals after confirmation in $command', async ({ args }) => {
+    const action = await captureWriteAction([...args, '--amount0', '100', '--deadline', '8200'])
+    const {
+      executeTransactionPlan,
+      planRouterPermit2Authorization,
+    } = require('@sun-protocol/sun-sdk-protocols')
+    planRouterPermit2Authorization.mockResolvedValueOnce({
+      actions: [
+        {
+          type: 'contract-call',
+          functionSelector: 'approve(address,uint256)',
+        },
+        {
+          type: 'contract-call',
+          functionSelector: 'approve(address,address,uint160,uint48)',
+          parameters: [nileSun, nileUsdt, '100', '4600'].map((value) => ({ value })),
+        },
+      ],
+    })
+    const plan = jest.fn().mockResolvedValue(v4Plan())
+    const now = jest.fn().mockReturnValue(1000_000)
+    const sdk = {
+      network: 'nile',
+      context: { now },
+      runtime: { readContract: jest.fn().mockResolvedValue({ sqrtPriceX96: '1', tick: 0 }) },
+      positions: { v4: { read: jest.fn().mockResolvedValue(v4PositionSnapshot()) } },
+      liquidity: { v4: { add: { plan }, increase: { plan } } },
+    }
+    await action.prepare(sdk)
+
+    now.mockReturnValue(4599_000)
+    await expect(action.execute(sdk)).resolves.toMatchObject({ txResult: { txid: 'v4-tx' } })
+    expect(executeTransactionPlan).toHaveBeenCalledTimes(1)
+    executeTransactionPlan.mockClear()
+
+    now.mockReturnValue(4600_000)
+    await expect(action.execute(sdk)).rejects.toMatchObject({
+      code: 'PERMIT2_APPROVAL_EXPIRED',
+      message: 'V4 Permit2 approval expired. Run the command again.',
+    })
+    expect(executeTransactionPlan).not.toHaveBeenCalled()
   })
 
   it('lets the SDK derive the V4 pool key for remove and collect', async () => {
