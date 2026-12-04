@@ -10,9 +10,9 @@ import { writeAction, writeRuntimeAction, readRuntimeAction as readAction } from
 import { isJsonMode, output, outputError, withSpinner } from '../lib/output'
 import { resolveTokenAddress, getSymbolOrAddress } from '../lib/tokens'
 import { toCliTxResult } from '../lib/sdk/compat'
-import { resolveCallAbi } from '../lib/sdk/factory'
+import { createSunSDK, resolveCallAbi } from '../lib/sdk/factory'
 import { parseDecimalSlippage } from '../lib/slippage'
-import { TRX_ADDRESS, WTRX_MAINNET } from '../lib/sdk/constants'
+import { TRX_ADDRESS, WTRX_MAINNET, WTRX_NILE } from '../lib/sdk/constants'
 import type { CliSunSDK } from '../lib/sdk/types'
 
 const ROUTER_API: Record<string, string> = {
@@ -26,6 +26,9 @@ interface RouteData {
   symbols: string[]
   poolVersions: string[]
   impact: string
+  tokens?: string[]
+  amountInRaw?: string
+  amountOutRaw?: string
 }
 
 const ROUTER_ALLOWANCE_TTL_SECONDS = 3600
@@ -83,6 +86,19 @@ async function executeRouterSwap(sdk: CliSunSDK, input: SwapRouterPlanInput) {
   })
 }
 
+function formatWtrxRoute(
+  quote: { amountIn: string; amountOut: string },
+  symbols: string[],
+): RouteData {
+  return {
+    amountIn: formatUnits(BigInt(quote.amountIn), 6),
+    amountOut: formatUnits(BigInt(quote.amountOut), 6),
+    symbols,
+    poolVersions: ['wtrx'],
+    impact: '0',
+  }
+}
+
 async function fetchSwapQuote(
   tokenIn: string,
   tokenOut: string,
@@ -92,6 +108,27 @@ async function fetchSwapQuote(
   const baseUrl = ROUTER_API[network]
   if (!baseUrl) {
     throw new Error(`Unsupported network: ${network}. Supported: mainnet, nile`)
+  }
+
+  const wtrx = network === 'nile' ? WTRX_NILE : WTRX_MAINNET
+  if (
+    (tokenIn === TRX_ADDRESS && tokenOut === wtrx) ||
+    (tokenIn === wtrx && tokenOut === TRX_ADDRESS)
+  ) {
+    const sdk = await createSunSDK({ network })
+    const quote = await sdk.swap.router.quote({ tokenIn, tokenOut, amountIn })
+    if (quote.kind !== 'wtrx') throw new Error('Expected a direct TRX/WTRX quote')
+    return [
+      {
+        ...formatWtrxRoute(quote, [
+          getSymbolOrAddress(tokenIn, network),
+          getSymbolOrAddress(tokenOut, network),
+        ]),
+        tokens: [quote.tokenIn, quote.tokenOut],
+        amountInRaw: quote.amountIn,
+        amountOutRaw: quote.amountOut,
+      },
+    ]
   }
 
   const url = new URL('/swap/routerUniversal', baseUrl)
@@ -222,13 +259,7 @@ export function registerSwapCommands(program: Command) {
             txid: (toCliTxResult(result) as { txid: string }).txid,
             route:
               quote.kind === 'wtrx'
-                ? {
-                    amountIn: formatUnits(BigInt(quote.amountIn), 6),
-                    amountOut: formatUnits(BigInt(quote.amountOut), 6),
-                    symbols: [tokenInDisplay, tokenOutDisplay],
-                    poolVersions: ['wtrx'],
-                    impact: '0',
-                  }
+                ? formatWtrxRoute(quote, [tokenInDisplay, tokenOutDisplay])
                 : {
                     amountIn: quote.bestRoute.amountIn,
                     amountOut: quote.bestRoute.amountOut,

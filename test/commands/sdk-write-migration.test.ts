@@ -401,4 +401,70 @@ describe('SDK command migrations', () => {
       },
     })
   })
+
+  describe('swap:quote', () => {
+    const output = jest.fn()
+    const outputError = jest.fn()
+
+    beforeEach(() => {
+      jest.dontMock('@sun-protocol/sun-sdk-runtime')
+      jest.doMock('../../src/lib/output', () => ({
+        ...jest.requireActual('../../src/lib/output'),
+        isJsonMode: () => true,
+        output,
+        outputError,
+        withSpinner: (_label: string, run: () => Promise<unknown>) => run(),
+      }))
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    async function quote(network: string, ...args: string[]) {
+      jest.doMock('../../src/lib/context', () => ({ getNetwork: () => network }))
+      const { registerSwapCommands } = require('../../src/commands/swap')
+      const program = makeProgram()
+      registerSwapCommands(program)
+      await program.parseAsync(['node', 'sun', 'swap:quote', ...args])
+    }
+
+    it.each([
+      ['nile', 'TRX', 'WTRX', false],
+      ['nile', 'WTRX', 'TRX', true],
+      ['mainnet', 'TRX', 'WTRX', true],
+      ['mainnet', 'WTRX', 'TRX', false],
+    ])('quotes %s %s to %s 1:1 without Router HTTP (--all: %s)', async (network, from, to, all) => {
+      const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Router offline'))
+      const { resolveTokenAddress } = require('../../src/lib/tokens')
+      const tokens = [resolveTokenAddress(from, network), resolveTokenAddress(to, network)]
+      await quote(network, ...tokens, '1000001', ...(all ? ['--all'] : []))
+
+      const direct = {
+        amountIn: '1.000001',
+        amountOut: '1.000001',
+        amountInRaw: '1000001',
+        amountOutRaw: '1000001',
+        tokens,
+        symbols: [from, to],
+        poolVersions: ['wtrx'],
+        impact: '0',
+      }
+      expect(output).toHaveBeenCalledWith(all ? [direct] : direct)
+      expect(outputError).not.toHaveBeenCalled()
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('preserves the Router response for ordinary quotes', async () => {
+      const routes = [{ symbols: ['TRX', 'USDT'], poolVersions: ['v3'], amountOutRaw: '123' }]
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(JSON.stringify({ code: 0, data: routes })))
+      await quote('nile', 'TRX', 'USDT', '1000000', '--all')
+
+      expect(outputError).not.toHaveBeenCalled()
+      expect(output).toHaveBeenCalledWith(routes)
+      const url = new URL(fetch.mock.calls[0][0].toString())
+      expect(url.pathname).toBe('/swap/routerUniversal')
+      expect(url.searchParams.get('maxCost')).toBe('3')
+    })
+  })
 })
