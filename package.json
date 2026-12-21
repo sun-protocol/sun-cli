@@ -41,7 +41,11 @@
     "node": "^22.23.4 || ^24.22.1"
   },
   "overrides": {
-    "utf-8-validate": "5.0.10"
+    "@bankofai/agent-wallet": {
+      "zod": "4.6.7"
+    },
+    "utf-8-validate": "5.0.10",
+    "ws@>=8 <8.23.0": "8.23.4"
   },
   "dependencies": {
     "@bankofai/agent-wallet": "^2.3.0",
