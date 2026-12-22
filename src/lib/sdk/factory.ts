@@ -1,4 +1,5 @@
 import { SunApiClient } from '@sun-protocol/sun-sdk-api'
+import { getChainConfig } from '@sun-protocol/sun-sdk-chains'
 import type { Network } from '@sun-protocol/sun-sdk-core'
 import { SunSDK } from '@sun-protocol/sun-sdk-protocols'
 import {
@@ -67,6 +68,14 @@ function assertRuntimeNetwork(network: string): RuntimeNetwork {
   if (normalized === 'mainnet' || normalized === 'nile' || normalized === 'shasta')
     return normalized
   throw new Error(`Unsupported SDK network: ${network}`)
+}
+
+export function getAgentWalletNetwork(network: string): string {
+  const runtimeNetwork = assertRuntimeNetwork(network)
+  // Shasta supports generic TRON calls but has no SUN protocol deployment.
+  const chainId =
+    runtimeNetwork === 'shasta' ? 2494104990 : getChainConfig(runtimeNetwork).uniswapChainId
+  return `tron:${chainId}`
 }
 
 export async function createGenericRuntime(
