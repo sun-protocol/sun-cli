@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import 'dotenv/config'
-import { Command } from 'commander'
+import { Command, Option } from 'commander'
 import { setJsonMode, setFields, setOutputFormat, OutputFormat } from './lib/output'
 import { setAutoConfirm } from './lib/confirm'
 import { setDryRun } from './lib/command'
@@ -41,9 +41,13 @@ program
     '-i, --mnemonic-account-index <index>',
     'Wallet mnemonic account index for this invocation only',
   )
-  .option(
-    '-p, --agent-wallet-password <password>',
-    'Agent wallet password for this invocation only',
+  // Commander's unknown-option error would print an inline password to stderr.
+  .addOption(
+    new Option('-p, --agent-wallet-password <password>').hideHelp().argParser(() => {
+      program.error(
+        'Wallet passwords were removed in agent-wallet 3.x. Migrate your wallet configuration.',
+      )
+    }),
   )
   .option('-d, --agent-wallet-dir <dir>', 'Agent wallet directory for this invocation only')
   .option('-y, --yes', 'Skip confirmation prompts', false)
@@ -61,9 +65,6 @@ program
     if (rootOpts.mnemonic) process.env.AGENT_WALLET_MNEMONIC = rootOpts.mnemonic
     if (rootOpts.mnemonicAccountIndex) {
       process.env.AGENT_WALLET_MNEMONIC_ACCOUNT_INDEX = rootOpts.mnemonicAccountIndex
-    }
-    if (rootOpts.agentWalletPassword) {
-      process.env.AGENT_WALLET_PASSWORD = rootOpts.agentWalletPassword
     }
     if (rootOpts.agentWalletDir) process.env.AGENT_WALLET_DIR = rootOpts.agentWalletDir
   })

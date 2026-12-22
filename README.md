@@ -200,7 +200,18 @@ For richer completion (subcommands, flags, token symbols), wrap the CLI with [`o
 
 ### Wallet
 
-Wallets are managed by [`agent-wallet`](https://github.com/BofAI/agent-wallet?tab=readme-ov-file#quick-start) — install and configure it first. Legacy `TRON_PRIVATE_KEY`, `TRON_MNEMONIC`, and `TRON_MNEMONIC_ACCOUNT_INDEX` variables are no longer read.
+The CLI uses [agent-wallet 3.1](https://github.com/BofAI/agent-wallet/tree/main/packages/typescript).
+It reads `wallets_config.json` from `AGENT_WALLET_DIR` or `~/.agent-wallet`. A nonempty
+wallet configuration takes priority over environment credentials. Without a configured
+wallet, set either `AGENT_WALLET_PRIVATE_KEY` or `AGENT_WALLET_MNEMONIC`.
+
+**Upgrading from 2.x** — Back up your wallet directory and follow the
+[migration guide](https://github.com/BofAI/agent-wallet/blob/main/doc/migration-v3.md)
+before using a `local_secure` wallet with this release. Version 3 no longer unlocks
+that format. Remove `-p` / `--agent-wallet-password` from scripts and unset
+`AGENT_WALLET_PASSWORD` after migration. The CLI disables wallet access while that
+variable is set to prevent an unintended switch to another key. Verify the address
+with `sun wallet address` before signing. The CLI never converts your wallet files.
 
 You can override wallet settings per-invocation with these root flags:
 
@@ -209,10 +220,11 @@ You can override wallet settings per-invocation with these root flags:
 | `-k, --private-key <key>`          | One-shot private key             |
 | `-m, --mnemonic <phrase>`          | One-shot mnemonic                |
 | `-i, --mnemonic-account-index <n>` | Mnemonic account index           |
-| `-p, --agent-wallet-password <pw>` | Override `AGENT_WALLET_PASSWORD` |
 | `-d, --agent-wallet-dir <dir>`     | Override `AGENT_WALLET_DIR`      |
 
-See [`agent-wallet`](https://github.com/BofAI/agent-wallet?tab=readme-ov-file#quick-start) for file formats and the full set of `AGENT_WALLET_*` options.
+Use only trusted wallet directories. The `privy` and `wallet_cli` backends support
+credential providers that can run local programs. The `wallet_cli` backend also
+requires a compatible wallet-cli installation.
 
 ### Network
 
@@ -452,7 +464,6 @@ Inherited by every subcommand:
 | `-k, --private-key <key>`          | One-shot private key                   |
 | `-m, --mnemonic <phrase>`          | One-shot mnemonic                      |
 | `-i, --mnemonic-account-index <n>` | Mnemonic account index                 |
-| `-p, --agent-wallet-password <pw>` | Override `AGENT_WALLET_PASSWORD`       |
 | `-d, --agent-wallet-dir <dir>`     | Override `AGENT_WALLET_DIR`            |
 | `-y, --yes`                        | Skip confirmation prompts              |
 | `--dry-run`                        | Print intent without sending the write |
@@ -574,13 +585,9 @@ npm run start -- --network nile swap TRX USDT 1000000
 
 > **Category:** Wallet configuration — no credential source detected.
 
-Set exactly one wallet source:
-
-- `AGENT_WALLET_PRIVATE_KEY`
-- `AGENT_WALLET_MNEMONIC`
-- `AGENT_WALLET_PASSWORD`
-
-…or pass the equivalent root flag (`-k`, `-m`, `-p`) for that invocation.
+Check the [wallet configuration](#wallet) and confirm the selected directory contains
+a valid 3.x configuration. For environment-based signing, set exactly one of
+`AGENT_WALLET_PRIVATE_KEY` and `AGENT_WALLET_MNEMONIC`.
 
 ### Error: `Swap failed`
 
@@ -600,7 +607,7 @@ Run `swap:quote` first, then re-run with `--yes` once the quote looks right.
 
 ## Security
 
-- Treat `AGENT_WALLET_PRIVATE_KEY`, `AGENT_WALLET_MNEMONIC`, and `AGENT_WALLET_PASSWORD` as secrets.
+- Keep wallet files, private keys, mnemonics and signer credentials secret.
 - Prefer environment variables over CLI flags — shell history and process lists can leak secrets.
 - Use a dedicated automation wallet, not your treasury wallet.
 - Use `--dry-run` before any high-value write.

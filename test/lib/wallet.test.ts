@@ -5,12 +5,11 @@ describe('wallet', () => {
     jest.resetModules()
     jest.clearAllMocks()
     process.env = { ...originalEnv }
+    delete process.env.TRON_NETWORK
     delete process.env.AGENT_WALLET_PASSWORD
-    delete process.env.AGENT_WALLET_DIR
     delete process.env.AGENT_WALLET_PRIVATE_KEY
     delete process.env.AGENT_WALLET_MNEMONIC
     delete process.env.AGENT_WALLET_MNEMONIC_ACCOUNT_INDEX
-    delete process.env.AGENT_WALLET_PASSWORD
     delete process.env.AGENT_WALLET_DIR
   })
 
@@ -25,8 +24,7 @@ describe('wallet', () => {
   }) {
     const activeWallet = options?.activeWallet ?? {
       getAddress: jest.fn().mockResolvedValue('TWalletAddress'),
-      signTransaction: jest.fn().mockResolvedValue('{"txID":"signed"}'),
-      signMessage: jest.fn().mockResolvedValue('signed-message'),
+      signTransaction: jest.fn(),
       signTypedData: jest.fn().mockResolvedValue('0xsignedtypeddata'),
     }
 
@@ -65,7 +63,7 @@ describe('wallet', () => {
     await walletModule.initWallet()
 
     expect(walletModule.isWalletConfigured()).toBe(false)
-    expect(resolveWalletProvider).toHaveBeenCalledWith({ network: 'tron' })
+    expect(resolveWalletProvider).toHaveBeenCalledWith({ network: 'tron:728126428' })
     expect(provider.getActiveWallet).toHaveBeenCalledTimes(1)
     expect(() => walletModule.getWallet()).toThrow('No wallet configured')
   })
@@ -78,12 +76,19 @@ describe('wallet', () => {
     await walletModule.initWallet()
 
     expect(walletModule.isWalletConfigured()).toBe(false)
-    expect(resolveWalletProvider).toHaveBeenCalledWith({ network: 'tron' })
+    expect(resolveWalletProvider).toHaveBeenCalledWith({ network: 'tron:728126428' })
     expect(provider.getActiveWallet).toHaveBeenCalledTimes(1)
     expect(() => walletModule.getWallet()).toThrow('No wallet configured')
   })
 
-  it('initializes agent-wallet and exposes address', async () => {
+  it.each([
+    ['mainnet', 'tron:728126428'],
+    ['nile', 'tron:3448148188'],
+    ['shasta', 'tron:2494104990'],
+    ['testnet', 'tron:3448148188'],
+    ['tron', 'tron:728126428'],
+  ])('selects the correct wallet network for %s', async (name, network) => {
+    process.env.TRON_NETWORK = name
     process.env.AGENT_WALLET_PRIVATE_KEY = 'private-key'
     process.env.AGENT_WALLET_DIR = '/tmp/agent-wallet'
 
@@ -91,43 +96,40 @@ describe('wallet', () => {
 
     await walletModule.initWallet()
 
-    expect(resolveWalletProvider).toHaveBeenCalledWith({ network: 'tron' })
+    expect(resolveWalletProvider).toHaveBeenCalledWith({ network })
     expect(provider.getActiveWallet).toHaveBeenCalledTimes(1)
     expect(process.env.AGENT_WALLET_PRIVATE_KEY).toBe('private-key')
     expect(process.env.AGENT_WALLET_DIR).toBe('/tmp/agent-wallet')
     await expect(walletModule.getWalletAddress()).resolves.toBe('TWalletAddress')
   })
 
-  it('returns an SDK wallet adapter that signs and normalizes typed-data signatures', async () => {
-    process.env.AGENT_WALLET_PASSWORD = 'secret'
+  it('does not fall back to mainnet for unsupported networks', async () => {
+    process.env.TRON_NETWORK = 'unknown'
+    const { walletModule, resolveWalletProvider } = loadWalletModule()
+    await expect(walletModule.initWallet()).rejects.toThrow('Unsupported SDK network')
+    expect(resolveWalletProvider).not.toHaveBeenCalled()
+    expect(walletModule.isWalletConfigured()).toBe(false)
+  })
 
-    const { walletModule, activeWallet } = loadWalletModule({
-      activeWallet: {
-        getAddress: jest.fn().mockResolvedValue('TWalletAddress'),
-        signTransaction: jest.fn().mockResolvedValue('{"txID":"signed","raw_data":{"x":1}}'),
-        signMessage: jest.fn().mockResolvedValue('signed-message'),
-        signTypedData: jest.fn().mockResolvedValue('0xdeadbeef'),
-      },
-    })
-
+  it('does not switch a password-based wallet to an environment key', async () => {
+    process.env.AGENT_WALLET_PASSWORD = 'legacy'
+    process.env.AGENT_WALLET_PRIVATE_KEY = '1'.repeat(64)
+    const { walletModule, resolveWalletProvider } = loadWalletModule()
     await walletModule.initWallet()
-    const wallet = walletModule.getWallet() as any
+    expect(resolveWalletProvider).not.toHaveBeenCalled()
+    expect(() => walletModule.getWallet()).toThrow('unset AGENT_WALLET_PASSWORD')
+  })
 
-    expect(wallet.kind).toBe('custom')
-    await expect(wallet.signTransaction({ raw_data: { contract: [] } })).resolves.toEqual({
-      txID: 'signed',
-      raw_data: { x: 1 },
-    })
-    expect(activeWallet.signTransaction).toHaveBeenCalledWith({ raw_data: { contract: [] } })
-
+  it('normalizes a prefixed typed-data signature', async () => {
+    const { walletModule, activeWallet } = loadWalletModule()
+    await walletModule.initWallet()
     const payload = {
-      domain: { name: 'Sun', chainId: 1, verifyingContract: 'TContract' },
+      domain: { name: 'Sun', chainId: 728126428 },
       types: { Permit: [{ name: 'owner', type: 'address' }] },
+      primaryType: 'Permit',
       message: { owner: 'TWalletAddress' },
     }
-    await expect(wallet.signTypedData(payload)).resolves.toBe('deadbeef')
-    expect(activeWallet.signTypedData).toHaveBeenCalledWith({
-      ...payload,
-    })
+    await expect(walletModule.getWallet().signTypedData(payload)).resolves.toBe('signedtypeddata')
+    expect(activeWallet.signTypedData).toHaveBeenCalledWith(payload)
   })
 })

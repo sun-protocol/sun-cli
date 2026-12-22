@@ -6,6 +6,14 @@ project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- Upgrade `@bankofai/agent-wallet` to `3.1.0-beta.1` with native Zod 4 support.
+  [Migrate 2.x wallets](https://github.com/BofAI/agent-wallet/blob/main/doc/migration-v3.md)
+  before upgrading. The CLI no longer supports `local_secure`, `-p` /
+  `--agent-wallet-password` or `AGENT_WALLET_PASSWORD`. The wallet adapter now
+  uses network-specific TRON signing and no longer exposes `signMessage`.
+
 ### Added
 
 - `sun sunpump launch` — create a token through the SunPump agent endpoint
